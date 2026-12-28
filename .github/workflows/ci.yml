@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: foundry-rs/foundry-toolchain@v1
+      - name: Install dependencies
+        run: npm install
+      - name: Build ESM, CJS and types
+        run: npm run build
+      - name: Start local anvil node
+        run: |
+          anvil --port 8545 --silent &
+          for i in $(seq 1 30); do
+            if curl -s -X POST -H 'content-type: application/json' \
+              --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' \
+              http://127.0.0.1:8545 | grep -q result; then break; fi
+            sleep 1
+          done
+      - name: Test against local anvil
+        run: npm test
