@@ -46,7 +46,7 @@ export const storefrontAbi = parseAbi([
   "error RangeOverlap()",
   "error RangeNotReserved()",
   "error VoucherExpired()",
-  "error VoucherInvalidated()",
+  "error VoucherIsInvalidated()",
   "error VoucherAlreadyUsed()",
   "error NonceAlreadyUsed()",
   "error InvalidSigner()",
