@@ -5,23 +5,77 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript)](package.json)
 [![viem](https://img.shields.io/badge/viem-typed%20reads%20%26%20writes-F5A623)](https://viem.sh)
 
-TypeScript package wrapping the PLUCO Storefront with viem: typed read helpers (ranges, voucher and nonce state, credits, EIP-2981 `royaltyInfo`, `domainSeparator`) and typed write helpers for `reserve`, `mintOnPurchase`, `invalidateVouchers` and `withdraw`, plus EIP-712 voucher hashing and signing that match `PLUCOStorefrontV2`. The build emits ESM, CJS and `.d.ts` types; the vitest suite compiles a small fixture contract with solc and exercises the SDK against a local anvil node.
+TypeScript client for the PLUCO Storefront (`PLUCOStorefrontV2`): typed viem reads and writes for voucher range reservations, mint-on-purchase, voucher invalidation, credits and EIP-2981 `royaltyInfo`, plus EIP-712 voucher hashing and signing that match the contract.
+
+## Install
+
+```bash
+npm install @plucolabs/pluco-sdk viem
+```
+
+Node 22 or newer.
 
 ## Usage
 
 ```ts
-import { createPublicClient, createWalletClient, http } from "viem";
+import { createPublicClient, createWalletClient, http, parseEther } from "viem";
+import { base } from "viem/chains";
 import { privateKeyToAccount } from "viem/accounts";
-import { createStorefront } from "@plucolabs/pluco-sdk";
+import { createStorefront, hashVoucher } from "@plucolabs/pluco-sdk";
 
-const account = privateKeyToAccount("0x...");
-const publicClient = createPublicClient({ transport: http(process.env.RPC_URL) });
-const walletClient = createWalletClient({ account, transport: http(process.env.RPC_URL) });
+const account = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
+const publicClient = createPublicClient({ chain: base, transport: http(process.env.RPC_URL) });
+const walletClient = createWalletClient({ account, chain: base, transport: http(process.env.RPC_URL) });
+
 const storefront = createStorefront(publicClient, walletClient, "0xStorefrontAddress");
+
+// Voucher fields; buyer: zero address leaves the range open to any buyer.
+const voucher = {
+  creator: "0xCreatorAddress" as `0x${string}`,
+  rangeStart: 1n,
+  rangeEnd: 3n,
+  price: parseEther("0.1"),
+  expiresAt: BigInt(Math.floor(Date.now() / 1000) + 86400),
+  nonce: 1n,
+  buyer: "0x0000000000000000000000000000000000000000" as `0x${string}`,
+};
+
+const voucherHash = hashVoucher(voucher);
+const signature = await storefront.signVoucher(voucher);
+await walletClient.sendTransaction({
+  account,
+  chain: base,
+  to: storefront.address,
+  data: storefront.prepareReserve(voucher, signature),
+});
+
+const range = await storefront.getRange(1n);
+const prepared = storefront.prepareMintOnPurchase({
+  rangeId: 1n,
+  tokenId: 1n,
+  tokenURI: "ipfs://piece-1",
+  value: range.price,
+});
+await walletClient.sendTransaction({ account, chain: base, to: storefront.address, ...prepared });
 ```
+
+## API
+
+- Voucher helpers: `hashVoucher`, `validateVoucher`, `voucherDomain`, `voucherTypedData`, `signVoucher`, `VOUCHER_TYPEHASH`, `STOREFRONT_NAME`, `STOREFRONT_VERSION`
+- Contract client (`createStorefront(publicClient, walletClient, address)`): reads `getRange`, `getVoucherRange`, `isVoucherUsed`, `isVoucherInvalidated`, `isNonceUsed`, `getTokenRange`, `getTokenCreator`, `getCredits`, `royaltyInfo`, `domainSeparator`, `hashVoucher`; writes `reserve`, `mintOnPurchase`, `invalidateVouchers`, `withdraw`; calldata encoders `prepareReserve`, `prepareMintOnPurchase`, `prepareInvalidateVouchers`
+- ABI exports: `storefrontAbi`, `voucherTuple`, plus the types in `src/types.ts`
+
+Voucher and hash arguments are validated before use; invalid addresses, hashes, ranges and prices throw an `Error` naming the field.
 
 ## Scripts
 
-- `npm run build` — ESM + CJS + types via tsup
+- `npm run build` — ESM + CJS + `.d.ts` via tsup
 - `npm run typecheck` — `tsc --noEmit`
-- `npm test` — vitest against anvil at `ANVIL_RPC_URL` (default `http://127.0.0.1:8545`)
+- `npm test` — vitest; the storefront suite runs against anvil at `ANVIL_RPC_URL` (default `http://127.0.0.1:8545`)
+- `npm run test:package` — smoke test importing the built ESM and CJS bundles (run `npm run build` first)
+- `npm run test:coverage` — vitest with v8 coverage
+- `npm publish` runs `prepublishOnly` (typecheck, build, package smoke test) automatically
+
+## Licence
+
+MIT

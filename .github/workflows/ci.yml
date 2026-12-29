@@ -22,6 +22,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
       - uses: foundry-rs/foundry-toolchain@v1
       - name: Install dependencies
         run: npm install
@@ -29,6 +35,8 @@ jobs:
         run: npm run typecheck
       - name: Build ESM, CJS and types
         run: npm run build
+      - name: Smoke test the built package
+        run: npm run test:package
       - name: Start local anvil node
         run: |
           anvil --port 8545 --silent &
@@ -38,5 +46,5 @@ jobs:
               http://127.0.0.1:8545 | grep -q result; then break; fi
             sleep 1
           done
-      - name: Test against local anvil
-        run: npm test
+      - name: Test against local anvil with coverage
+        run: npm run test:coverage
