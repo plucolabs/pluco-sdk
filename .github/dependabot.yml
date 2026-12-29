@@ -4,8 +4,32 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 10
+    rebase-strategy: auto
+    commit-message:
+      prefix: deps
+      include: scope
+    groups:
+      vitest:
+        patterns:
+          - vitest
+          - "@vitest/*"
+      typescript:
+        patterns:
+          - typescript
+          - tsup
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+    open-pull-requests-limit: 10
+    rebase-strategy: auto
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
