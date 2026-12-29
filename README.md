@@ -23,4 +23,5 @@ const storefront = createStorefront(publicClient, walletClient, "0xStorefrontAdd
 ## Scripts
 
 - `npm run build` — ESM + CJS + types via tsup
+- `npm run typecheck` — `tsc --noEmit`
 - `npm test` — vitest against anvil at `ANVIL_RPC_URL` (default `http://127.0.0.1:8545`)
