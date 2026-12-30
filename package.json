@@ -1,7 +1,7 @@
 {
   "name": "@plucolabs/pluco-sdk",
-  "version": "0.1.0",
-  "description": "TypeScript SDK for the PLUCO Storefront: typed viem reads and writes for reserve, mint-on-purchase, invalidateVouchers and royaltyInfo",
+  "version": "0.2.0",
+  "description": "TypeScript SDK for the Pluco Storefront (pluco-core PlucoStorefront, EIP-712 domain PLUCOStorefront): typed viem reads and writes for reserve, mint-on-purchase, invalidateVouchers and royaltyInfo",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -17,9 +17,15 @@
     },
     "./package.json": "./package.json"
   },
-  "files": ["dist", "src", "CHANGELOG.md", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "src",
+    "CHANGELOG.md",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "publishConfig": {
     "access": "public",
@@ -32,6 +38,8 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:package": "vitest run test/package.test.ts",
+    "generate:abi": "node scripts/generate-abi.mjs",
+    "check:abi": "node scripts/generate-abi.mjs --check",
     "prepublishOnly": "npm run typecheck && npm run build && npm run test:package"
   },
   "keywords": [
@@ -51,15 +59,16 @@
   "bugs": {
     "url": "https://github.com/plucolabs/pluco-sdk/issues"
   },
-  "dependencies": {
+  "peerDependencies": {
     "viem": "^2.21.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.12",
-    "@vitest/coverage-v8": "^5.1.2",
+    "@types/node": "22.20.8",
+    "@vitest/coverage-v8": "5.1.2",
     "solc": "0.9.0",
-    "tsup": "^9.0.0",
-    "typescript": "^7.1.2",
-    "vitest": "^5.1.2"
+    "tsup": "9.0.0",
+    "typescript": "7.1.2",
+    "viem": "2.58.16",
+    "vitest": "5.1.2"
   }
 }

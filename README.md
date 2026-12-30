@@ -5,7 +5,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript)](package.json)
 [![viem](https://img.shields.io/badge/viem-typed%20reads%20%26%20writes-F5A623)](https://viem.sh)
 
-TypeScript client for the PLUCO Storefront (`PLUCOStorefrontV2`): typed viem reads and writes for voucher range reservations, mint-on-purchase, voucher invalidation, credits and EIP-2981 `royaltyInfo`, plus EIP-712 voucher hashing and signing that match the contract.
+TypeScript client for the Pluco Storefront (pluco-core `PlucoStorefront`, EIP-712 domain `PLUCOStorefront` version `1`): typed viem reads and writes for voucher range reservations, mint-on-purchase, voucher invalidation, credits and EIP-2981 `royaltyInfo`, plus EIP-712 voucher hashing and signing that match the contract.
 
 ## Install
 
@@ -21,7 +21,7 @@ npm install github:plucolabs/pluco-sdk#main viem
 
 Or pack it (`npm pack` runs `prepare` first) and depend on the tarball.
 
-Node 22 or newer.
+Node 22.18 or newer. `viem` is a peer dependency (`^2.21.0`), so the SDK shares your app's viem instance.
 
 ## Usage
 
@@ -69,17 +69,36 @@ await walletClient.sendTransaction({ account, chain: base, to: storefront.addres
 
 ## API
 
-- Voucher helpers: `hashVoucher`, `validateVoucher`, `voucherDomain`, `voucherTypedData`, `signVoucher`, `VOUCHER_TYPEHASH`, `STOREFRONT_NAME`, `STOREFRONT_VERSION`
+- Voucher helpers: `hashVoucher`, `validateVoucher`, `normalizeVoucher`, `voucherDomain`, `voucherTypedData`, `signVoucher`, `VOUCHER_TYPEHASH`, `STOREFRONT_NAME` (`"PLUCOStorefront"`), `STOREFRONT_VERSION` (`"1"`)
 - Contract client (`createStorefront(publicClient, walletClient, address)`): reads `getRange`, `getVoucherRange`, `isVoucherUsed`, `isVoucherInvalidated`, `isNonceUsed`, `getTokenRange`, `getTokenCreator`, `getCredits`, `royaltyInfo`, `domainSeparator`, `hashVoucher`; writes `reserve`, `mintOnPurchase`, `invalidateVouchers`, `withdraw`; calldata encoders `prepareReserve`, `prepareMintOnPurchase`, `prepareInvalidateVouchers`
-- ABI exports: `storefrontAbi`, `voucherTuple`, plus the types in `src/types.ts`
+- ABI exports: `storefrontAbi` / `plucoStorefrontAbi` (the full contract ABI, generated from the pluco-core artifact — see below), `voucherTuple`, plus the types in `src/types.ts`
+- Every write accepts `WriteOptions`: `{ simulate: true }` runs `eth_call` first so a reverting write throws before gas is spent, `{ waitForReceipt: true }` (or `{ confirmations: n }`) waits and returns the receipt on the result:
 
-Voucher and hash arguments are validated before use; invalid addresses, hashes, ranges and prices throw an `Error` naming the field.
+```ts
+const { hash, receipt } = await storefront.reserve(voucher, signature, {
+  simulate: true,
+  waitForReceipt: true,
+});
+```
+
+Voucher and hash arguments are validated before use; invalid addresses (including a zero creator), hashes, signature lengths, ranges, prices and non-integer numerics throw an `Error` naming the field.
+
+## ABI generation
+
+`src/abi.generated.ts` is generated from the unified pluco-core build artifact (`out/PlucoStorefront.sol/PlucoStorefront.json`), never hand-edited. With a sibling `../pluco-core` checkout built via `forge build` (or `PLUCO_CORE_ARTIFACT=/path/to/PlucoStorefront.json`):
+
+```bash
+npm run generate:abi   # regenerate src/abi.generated.ts
+npm run check:abi      # fail if it has drifted from the core artifact
+```
+
+`test/abi-drift.test.ts` enforces the same check inside the test suite whenever the core artifact is present.
 
 ## Scripts
 
 - `npm run build` — ESM + CJS + `.d.ts` via tsup
 - `npm run typecheck` — `tsc --noEmit`
-- `npm test` — vitest; the storefront suite runs against anvil at `ANVIL_RPC_URL` (default `http://127.0.0.1:8545`)
+- `npm test` — vitest; the storefront suite runs against anvil at `ANVIL_RPC_URL` (default `http://127.0.0.1:8545`), deploying the real `PlucoStorefront` when the pluco-core artifact is present and the mock fixture otherwise
 - `npm run test:package` — smoke test importing the built ESM and CJS bundles (run `npm run build` first)
 - `npm run test:coverage` — vitest with v8 coverage
 - `npm publish` runs `prepublishOnly` (typecheck, build, package smoke test) automatically
