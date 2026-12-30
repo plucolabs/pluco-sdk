@@ -8,6 +8,7 @@ import {
   voucherDomain,
   voucherTypedData,
   VOUCHER_TYPEHASH,
+  normalizeVoucher,
 } from "../src/index.js";
 import type { Voucher } from "../src/types.js";
 
@@ -96,7 +97,7 @@ describe("voucher validation edge cases", () => {
     const a = voucherDomain(8453, STOREFRONT);
     const b = voucherDomain(8453, "0x00000000000000000000000000000000000000BB");
     expect(a.verifyingContract).not.toBe(b.verifyingContract);
-    expect(a.name).toBe("PLUCOStorefrontV2");
+    expect(a.name).toBe("PLUCOStorefront");
     expect(a.version).toBe("1");
   });
 });
@@ -127,5 +128,40 @@ describe("storefront client input validation", () => {
 
   it("rejects a malformed credits account before any RPC", async () => {
     await expect(storefront.getCredits("0xbad" as Address)).rejects.toThrow(/account address/);
+  });
+});
+
+describe("unified-core validation fixes", () => {
+  it("rejects a zero creator, zero expiry and non-integer numerics by field name", () => {
+    expect(() => validateVoucher({ ...valid, creator: "0x0000000000000000000000000000000000000000" })).toThrow(/creator/);
+    expect(() => validateVoucher({ ...valid, expiresAt: 0n })).toThrow(/uint64/);
+    expect(() => validateVoucher({ ...valid, nonce: 1.5 })).toThrow(/nonce/);
+    expect(() => validateVoucher({ ...valid, price: "100" as never })).toThrow(/price/);
+    expect(() => validateVoucher({ ...valid, rangeStart: Number.MAX_SAFE_INTEGER + 1 as never })).toThrow(/rangeStart/);
+  });
+
+  it("normalises numeric fields and checksums addresses", () => {
+    const n = normalizeVoucher({ ...valid, expiresAt: 2000000000, nonce: 7 });
+    expect(n.expiresAt).toBe(2000000000n);
+    expect(n.nonce).toBe(7n);
+    expect(n.creator).toBe(account.address);
+  });
+
+  it("validates the EIP-712 domain inputs", () => {
+    expect(() => voucherDomain(0, STOREFRONT)).toThrow(/chainId/);
+    expect(() => voucherDomain(8453.5, STOREFRONT)).toThrow(/chainId/);
+    expect(() => voucherDomain(8453, "0x1234" as Address)).toThrow(/verifyingContract/);
+  });
+
+  it("rejects bad signatures, empty invalidation and negative ids before any RPC", async () => {
+    expect(() => storefront.prepareReserve(valid, "0x1234")).toThrow(/signature/);
+    expect(() => storefront.prepareReserve(valid, ("0x" + "11".repeat(64)) as never)).not.toThrow();
+    expect(() => storefront.prepareInvalidateVouchers([])).toThrow(/non-empty/);
+    expect(() => storefront.prepareMintOnPurchase({ rangeId: -1n, tokenId: 1n, tokenURI: "ipfs://x", value: 1n })).toThrow(/rangeId/);
+    expect(() => storefront.prepareMintOnPurchase({ rangeId: 1n, tokenId: -1n, tokenURI: "ipfs://x", value: 1n })).toThrow(/tokenId/);
+    await expect(storefront.getRange(-1n)).rejects.toThrow(/rangeId/);
+    await expect(storefront.royaltyInfo(-1n, 1n)).rejects.toThrow(/tokenId/);
+    await expect(storefront.withdraw({ confirmations: 0 })).rejects.toThrow(/confirmations/);
+    await expect(storefront.withdraw({ simulate: "yes" as never })).rejects.toThrow(/simulate/);
   });
 });

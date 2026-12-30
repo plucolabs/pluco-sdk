@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.9.0;
 
+/// @notice Standalone fallback mirroring PlucoStorefront's voucher/domain
+/// behaviour for SDK CI without a pluco-core checkout. When the core
+/// artifact exists the suite deploys the real PlucoStorefront instead.
 contract MockStorefront {
     struct Voucher {
         address creator;
@@ -68,6 +71,11 @@ contract MockStorefront {
         uint256 fee
     );
     event VoucherInvalidated(bytes32 indexed voucherHash);
+    event VoucherSignerSet(address voucherSigner);
+    event TreasurySet(address treasury);
+    event FeeSet(uint96 feeBps);
+    event RoyaltySet(uint96 royaltyBps);
+    event Withdrawn(address indexed account, uint256 amount);
 
     constructor() {
         owner = msg.sender;
@@ -93,7 +101,7 @@ contract MockStorefront {
         return keccak256(
             abi.encode(
                 EIP712_DOMAIN_TYPEHASH,
-                keccak256(bytes("PLUCOStorefrontV2")),
+                keccak256(bytes("PLUCOStorefront")),
                 keccak256(bytes("1")),
                 block.chainid,
                 address(this)
@@ -156,6 +164,7 @@ contract MockStorefront {
         credits[msg.sender] = 0;
         (bool ok, ) = payable(msg.sender).call{value: amount}("");
         require(ok, "transfer");
+        emit Withdrawn(msg.sender, amount);
     }
 
     function royaltyInfo(uint256 tokenId, uint256 salePrice) external view returns (address receiver, uint256 royaltyAmount) {

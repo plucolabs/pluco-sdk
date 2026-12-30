@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -45,6 +45,32 @@ function compileFixture(): { abi: any; bytecode: Hex } {
   return { abi: compiled.abi, bytecode: `0x${compiled.evm.bytecode.object}` as Hex };
 }
 
+const CORE_ARTIFACT = resolve(
+  __dirname,
+  process.env.PLUCO_CORE_ARTIFACT ?? "../../pluco-core/out/PlucoStorefront.sol/PlucoStorefront.json",
+);
+
+/**
+ * Deploy the real unified PlucoStorefront when a sibling pluco-core build
+ * exists; otherwise fall back to the renamed mock fixture (standalone CI).
+ * Constructor: (name, symbol, owner, voucherSigner, treasury, feeBps,
+ * royaltyBps, maxSupply, maxRangeSize). The test account is owner, signer
+ * and treasury, matching the mock's defaults (250 / 750 bps).
+ */
+function deployment(account: Address): { abi: any; bytecode: Hex; args: unknown[]; real: boolean } {
+  if (existsSync(CORE_ARTIFACT)) {
+    const artifact = JSON.parse(readFileSync(CORE_ARTIFACT, "utf8"));
+    return {
+      abi: artifact.abi,
+      bytecode: artifact.bytecode.object as Hex,
+      args: ["Pluco Storefront", "PLUCO", account, account, account, 250, 750, 10n, 5n],
+      real: true,
+    };
+  }
+  const { abi, bytecode } = compileFixture();
+  return { abi, bytecode, args: [], real: false };
+}
+
 describe("PLUCO Storefront SDK against local anvil", () => {
   const account = privateKeyToAccount(ANVIL_PK);
   const publicClient = createPublicClient({ chain: anvil, transport: http(RPC_URL) });
@@ -58,8 +84,8 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     if (chainId !== 31337) {
       throw new Error(`Expected local anvil chain id 31337, got ${chainId}. Start anvil on ${RPC_URL}.`);
     }
-    const { abi, bytecode } = compileFixture();
-    const deployHash = await walletClient.deployContract({ abi, bytecode });
+    const { abi, bytecode, args } = deployment(account.address);
+    const deployHash = await walletClient.deployContract({ abi, bytecode, args } as never);
     const receipt = await publicClient.waitForTransactionReceipt({ hash: deployHash });
     if (!receipt.contractAddress) throw new Error("deploy failed");
     storefrontAddress = receipt.contractAddress;
@@ -79,7 +105,7 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     const local = hashVoucher(voucher);
     const onchain = await storefront.hashVoucher(voucher);
     expect(local).toBe(onchain);
-    expect(voucherDomain(31337, storefrontAddress).name).toBe("PLUCOStorefrontV2");
+    expect(voucherDomain(31337, storefrontAddress).name).toBe("PLUCOStorefront");
     expect(await storefront.domainSeparator()).toMatch(/^0x[0-9a-f]{64}$/);
   });
 
@@ -94,13 +120,9 @@ describe("PLUCO Storefront SDK against local anvil", () => {
       buyer: "0x0000000000000000000000000000000000000000" as Address,
     };
     const signature = await storefront.signVoucher(voucher);
-    const reserveHash = await walletClient.sendTransaction({
-      account,
-      chain: anvil,
-      to: storefrontAddress,
-      data: storefront.prepareReserve(voucher, signature),
-    });
-    await publicClient.waitForTransactionReceipt({ hash: reserveHash });
+    const reserved = await storefront.reserve(voucher, signature, { simulate: true, waitForReceipt: true });
+    expect(reserved.hash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(reserved.receipt?.status).toBe("success");
 
     const voucherHash = hashVoucher(voucher);
     expect(await storefront.getVoucherRange(voucherHash)).toBe(1n);
@@ -113,18 +135,11 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     expect(range.end).toBe(3n);
     expect(range.price).toBe(parseEther("0.1"));
 
-    const mintHash = await walletClient.sendTransaction({
-      account,
-      chain: anvil,
-      to: storefrontAddress,
-      ...storefront.prepareMintOnPurchase({
-        rangeId: 1n,
-        tokenId: 1n,
-        tokenURI: "ipfs://piece-1",
-        value: parseEther("0.1"),
-      }),
-    });
-    await publicClient.waitForTransactionReceipt({ hash: mintHash });
+    const minted = await storefront.mintOnPurchase(
+      { rangeId: 1n, tokenId: 1n, tokenURI: "ipfs://piece-1", value: parseEther("0.1") },
+      { simulate: true, confirmations: 1 },
+    );
+    expect(minted.receipt?.status).toBe("success");
     expect(await storefront.getTokenCreator(1n)).toBe(account.address);
 
     const royalty = await storefront.royaltyInfo(1n, parseEther("1"));
@@ -133,14 +148,20 @@ describe("PLUCO Storefront SDK against local anvil", () => {
 
     const secondVoucher = { ...voucher, rangeStart: 4n, rangeEnd: 5n, nonce: 2n };
     const secondHash = hashVoucher(secondVoucher);
-    const invalidationData = storefront.prepareInvalidateVouchers([secondHash]);
-    const invalidateHash = await walletClient.sendTransaction({
-      account,
-      chain: anvil,
-      to: storefrontAddress,
-      data: invalidationData,
-    });
-    await publicClient.waitForTransactionReceipt({ hash: invalidateHash });
+    expect(storefront.prepareInvalidateVouchers([secondHash])).toMatch(/^0x/);
+    const invalidated = await storefront.invalidateVouchers([secondHash], { waitForReceipt: true });
+    expect(invalidated.receipt?.status).toBe("success");
     expect(await storefront.isVoucherInvalidated(secondHash)).toBe(true);
+
+    // Simulate must surface a revert before sending: re-reserving the same
+    // voucher would revert VoucherAlreadyUsed on the real contract and
+    // "used" on the mock, so either way it throws and sends nothing.
+    await expect(storefront.reserve(voucher, signature, { simulate: true })).rejects.toThrow();
+
+    // Credits from the mint (fee + proceeds, same account) withdraw cleanly.
+    expect(await storefront.getCredits(account.address)).toBe(parseEther("0.1"));
+    const withdrawn = await storefront.withdraw({ simulate: true, waitForReceipt: true });
+    expect(withdrawn.receipt?.status).toBe("success");
+    expect(await storefront.getCredits(account.address)).toBe(0n);
   });
 });

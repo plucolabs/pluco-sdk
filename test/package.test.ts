@@ -15,6 +15,8 @@ const EXPECTED_EXPORTS = [
   "VOUCHER_TYPEHASH",
   "voucherTuple",
   "storefrontAbi",
+  "plucoStorefrontAbi",
+  "normalizeVoucher",
   "hashVoucher",
   "validateVoucher",
   "voucherDomain",
@@ -55,7 +57,7 @@ describe("built package", () => {
     for (const name of EXPECTED_EXPORTS) {
       expect(mod[name], `missing CJS export ${name}`).toBeDefined();
     }
-    expect(mod.STOREFRONT_NAME).toBe("PLUCOStorefrontV2");
+    expect(mod.STOREFRONT_NAME).toBe("PLUCOStorefront");
     expect(mod.STOREFRONT_VERSION).toBe("1");
   });
 });

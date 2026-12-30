@@ -4,7 +4,6 @@ import {
   isAddress,
   isHex,
   type Address,
-  type Hash,
   type Hex,
   type PublicClient,
   type WalletClient,
@@ -13,10 +12,10 @@ import {
   type Transport,
 } from "viem";
 import { storefrontAbi } from "./abi.js";
-import type { MintOnPurchaseArgs, Range, RoyaltyInfo, TxResult, Voucher } from "./types.js";
-import { signVoucher, validateVoucher } from "./voucher.js";
+import type { MintOnPurchaseArgs, Range, RoyaltyInfo, TxResult, Voucher, WriteOptions } from "./types.js";
+import { normalizeVoucher, signVoucher } from "./voucher.js";
 
-/** Typed client bound to one deployed PLUCOStorefrontV2 address. */
+/** Typed client bound to one deployed PlucoStorefront address. */
 export interface StorefrontClient {
   /** Checksummed storefront contract address. */
   address: Address;
@@ -50,31 +49,59 @@ export interface StorefrontClient {
   prepareMintOnPurchase(args: MintOnPurchaseArgs): { data: Hex; value: bigint };
   /** Encode calldata for `invalidateVouchers`. */
   prepareInvalidateVouchers(voucherHashes: Hex[]): Hex;
-  /** Send a `reserve` transaction and return its hash. */
-  reserve(voucher: Voucher, signature: Hex): Promise<TxResult>;
-  /** Send a `mintOnPurchase` transaction with the required value and return its hash. */
-  mintOnPurchase(args: MintOnPurchaseArgs): Promise<TxResult>;
-  /** Send an `invalidateVouchers` transaction and return its hash. */
-  invalidateVouchers(voucherHashes: Hex[]): Promise<TxResult>;
+  /** Send a `reserve` transaction and return its hash (and receipt if requested). */
+  reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<TxResult>;
+  /** Send a `mintOnPurchase` transaction with the required value. */
+  mintOnPurchase(args: MintOnPurchaseArgs, options?: WriteOptions): Promise<TxResult>;
+  /** Send an `invalidateVouchers` transaction. */
+  invalidateVouchers(voucherHashes: Hex[], options?: WriteOptions): Promise<TxResult>;
   /** Send a `withdraw` transaction for the connected account's credits. */
-  withdraw(): Promise<TxResult>;
+  withdraw(options?: WriteOptions): Promise<TxResult>;
 }
 
 function assertAddress(value: string, name: string): Address {
-  if (!isAddress(value)) throw new Error(`Invalid ${name} address`);
-  return value as Address;
+  if (typeof value !== "string" || !isAddress(value, { strict: false })) throw new Error(`Invalid ${name} address`);
+  return getAddress(value);
 }
 
 function assertBytes32(value: string, name: string): Hex {
-  if (!isHex(value, { strict: true }) || value.length !== 66) {
+  if (typeof value !== "string" || !isHex(value, { strict: true }) || value.length !== 66) {
     throw new Error(`Invalid ${name}: expected a 32-byte hex string`);
   }
   return value;
 }
 
-function assertHex(value: string, name: string): Hex {
-  if (!isHex(value, { strict: true })) throw new Error(`Invalid ${name}: expected a hex string`);
+/**
+ * A voucher signature the contract's ECDSA.recover can accept: 65-byte
+ * (r, s, v) or 64-byte EIP-2098 compact (r, vs). Anything else can only
+ * revert on-chain, so reject it before encoding or sending.
+ */
+function assertSignature(value: string): Hex {
+  if (typeof value !== "string" || !isHex(value, { strict: true }) || (value.length !== 130 && value.length !== 132)) {
+    throw new Error("Invalid signature: expected a 64- or 65-byte hex signature");
+  }
   return value;
+}
+
+function assertUint(value: bigint, name: string): bigint {
+  if (typeof value === "number" && Number.isSafeInteger(value)) value = BigInt(value);
+  if (typeof value !== "bigint") throw new Error(`Invalid ${name}: expected a bigint`);
+  if (value < 0n) throw new Error(`Invalid ${name}: must not be negative`);
+  return value;
+}
+
+function assertWriteOptions(options?: WriteOptions): Required<Pick<WriteOptions, "simulate" | "waitForReceipt">> & {
+  confirmations?: number;
+} {
+  if (options === undefined) return { simulate: false, waitForReceipt: false };
+  if (!options || typeof options !== "object") throw new Error("Invalid write options: expected an object");
+  const { simulate = false, waitForReceipt = false, confirmations } = options;
+  if (typeof simulate !== "boolean") throw new Error("Invalid simulate option: expected a boolean");
+  if (typeof waitForReceipt !== "boolean") throw new Error("Invalid waitForReceipt option: expected a boolean");
+  if (confirmations !== undefined && (!Number.isSafeInteger(confirmations) || confirmations <= 0)) {
+    throw new Error("Invalid confirmations option: expected a positive integer");
+  }
+  return { simulate, waitForReceipt: waitForReceipt || confirmations !== undefined, confirmations };
 }
 
 /**
@@ -86,6 +113,12 @@ export function createStorefront(
   walletClient: WalletClient<Transport, Chain | undefined, Account>,
   address: Address,
 ): StorefrontClient {
+  if (!publicClient || typeof publicClient.readContract !== "function") {
+    throw new Error("Invalid publicClient: expected a viem PublicClient");
+  }
+  if (!walletClient || typeof walletClient.writeContract !== "function" || !walletClient.account) {
+    throw new Error("Invalid walletClient: expected a viem WalletClient with an account");
+  }
   let storefront: Address;
   try {
     storefront = getAddress(address);
@@ -93,26 +126,47 @@ export function createStorefront(
     throw new Error(`Invalid storefront address: ${String(address)}`);
   }
 
-  async function send(data: Hex, value?: bigint): Promise<TxResult> {
-    const hash: Hash = await walletClient.sendTransaction({
+  async function write(
+    functionName: "reserve" | "mintOnPurchase" | "invalidateVouchers" | "withdraw",
+    args: readonly unknown[],
+    value: bigint | undefined,
+    options?: WriteOptions,
+  ): Promise<TxResult> {
+    const opts = assertWriteOptions(options);
+    if (opts.simulate) {
+      await publicClient.simulateContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName,
+        args,
+        account: walletClient.account,
+        value,
+      } as never);
+    }
+    const hash = await walletClient.writeContract({
       account: walletClient.account,
       chain: walletClient.chain,
-      to: storefront,
-      data,
+      address: storefront,
+      abi: storefrontAbi,
+      functionName,
+      args,
       value,
-    });
-    return { hash };
+    } as never);
+    if (!opts.waitForReceipt) return { hash };
+    const receipt = await publicClient.waitForTransactionReceipt({ hash, confirmations: opts.confirmations });
+    return { hash, receipt };
   }
 
-  return {
+  const client: StorefrontClient = {
     address: storefront,
 
     async getRange(rangeId: bigint): Promise<Range> {
+      const id = assertUint(rangeId, "rangeId");
       const result = (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "ranges",
-        args: [rangeId],
+        args: [id],
       })) as readonly [Hex, Address, Address, bigint, bigint, bigint, bigint];
       return {
         voucherHash: result[0],
@@ -127,110 +181,95 @@ export function createStorefront(
 
     async getVoucherRange(voucherHash: Hex): Promise<bigint> {
       assertBytes32(voucherHash, "voucherHash");
-      const result = await publicClient.readContract({
+      return (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "voucherRange",
         args: [voucherHash],
-      });
-      return result as bigint;
+      })) as bigint;
     },
 
     async isVoucherUsed(voucherHash: Hex): Promise<boolean> {
       assertBytes32(voucherHash, "voucherHash");
-      const result = await publicClient.readContract({
+      return (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "usedVouchers",
         args: [voucherHash],
-      });
-      return result as boolean;
+      })) as boolean;
     },
 
     async isVoucherInvalidated(voucherHash: Hex): Promise<boolean> {
       assertBytes32(voucherHash, "voucherHash");
-      const result = await publicClient.readContract({
+      return (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "invalidatedVouchers",
         args: [voucherHash],
-      });
-      return result as boolean;
+      })) as boolean;
     },
 
     async isNonceUsed(nonce: bigint): Promise<boolean> {
-      if (BigInt(nonce) < 0n) throw new Error("Invalid nonce: must not be negative");
-      const result = await publicClient.readContract({
+      return (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "usedNonces",
-        args: [nonce],
-      });
-      return result as boolean;
+        args: [assertUint(nonce, "nonce")],
+      })) as boolean;
     },
 
     async getTokenRange(tokenId: bigint): Promise<bigint> {
-      if (BigInt(tokenId) < 0n) throw new Error("Invalid tokenId: must not be negative");
-      const result = await publicClient.readContract({
+      return (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "tokenRange",
-        args: [tokenId],
-      });
-      return result as bigint;
+        args: [assertUint(tokenId, "tokenId")],
+      })) as bigint;
     },
 
     async getTokenCreator(tokenId: bigint): Promise<Address> {
-      if (BigInt(tokenId) < 0n) throw new Error("Invalid tokenId: must not be negative");
-      const result = await publicClient.readContract({
+      return (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "tokenCreator",
-        args: [tokenId],
-      });
-      return result as Address;
+        args: [assertUint(tokenId, "tokenId")],
+      })) as Address;
     },
 
     async getCredits(account: Address): Promise<bigint> {
-      const owner = assertAddress(account, "account");
-      const result = await publicClient.readContract({
+      return (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "credits",
-        args: [owner],
-      });
-      return result as bigint;
+        args: [assertAddress(account, "account")],
+      })) as bigint;
     },
 
     async royaltyInfo(tokenId: bigint, salePrice: bigint): Promise<RoyaltyInfo> {
-      if (BigInt(salePrice) < 0n) throw new Error("Invalid salePrice: must not be negative");
       const [receiver, royaltyAmount] = (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "royaltyInfo",
-        args: [tokenId, salePrice],
+        args: [assertUint(tokenId, "tokenId"), assertUint(salePrice, "salePrice")],
       })) as readonly [Address, bigint];
       return { receiver, royaltyAmount };
     },
 
     async domainSeparator(): Promise<Hex> {
-      const result = await publicClient.readContract({
+      return (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "domainSeparator",
-      });
-      return result as Hex;
+      })) as Hex;
     },
 
     async hashVoucher(voucher: Voucher): Promise<Hex> {
-      validateVoucher(voucher);
-      const result = await publicClient.readContract({
+      return (await publicClient.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "hashVoucher",
-        args: [voucher as never],
-      });
-      return result as Hex;
+        args: [normalizeVoucher(voucher)],
+      })) as Hex;
     },
 
     async signVoucher(voucher: Voucher): Promise<Hex> {
@@ -239,30 +278,35 @@ export function createStorefront(
     },
 
     prepareReserve(voucher: Voucher, signature: Hex): Hex {
-      validateVoucher(voucher);
-      const sig = assertHex(signature, "signature");
       return encodeFunctionData({
         abi: storefrontAbi,
         functionName: "reserve",
-        args: [voucher as never, sig],
+        args: [normalizeVoucher(voucher), assertSignature(signature)],
       });
     },
 
     prepareMintOnPurchase(args: MintOnPurchaseArgs): { data: Hex; value: bigint } {
-      if (BigInt(args.value) < 0n) throw new Error("Invalid value: must not be negative");
-      if (args.tokenURI.length === 0) throw new Error("Invalid tokenURI: must not be empty");
+      if (!args || typeof args !== "object") throw new Error("Invalid mintOnPurchase args: expected an object");
+      const rangeId = assertUint(args.rangeId, "rangeId");
+      const tokenId = assertUint(args.tokenId, "tokenId");
+      const value = assertUint(args.value, "value");
+      if (typeof args.tokenURI !== "string" || args.tokenURI.length === 0) {
+        throw new Error("Invalid tokenURI: must not be empty");
+      }
       return {
         data: encodeFunctionData({
           abi: storefrontAbi,
           functionName: "mintOnPurchase",
-          args: [args.rangeId, args.tokenId, args.tokenURI],
+          args: [rangeId, tokenId, args.tokenURI],
         }),
-        value: args.value,
+        value,
       };
     },
 
     prepareInvalidateVouchers(voucherHashes: Hex[]): Hex {
-      if (!Array.isArray(voucherHashes)) throw new Error("Invalid voucherHashes: expected an array");
+      if (!Array.isArray(voucherHashes) || voucherHashes.length === 0) {
+        throw new Error("Invalid voucherHashes: expected a non-empty array");
+      }
       const hashes = voucherHashes.map((hash, i) => assertBytes32(hash, `voucherHashes[${i}]`));
       return encodeFunctionData({
         abi: storefrontAbi,
@@ -271,21 +315,25 @@ export function createStorefront(
       });
     },
 
-    async reserve(voucher: Voucher, signature: Hex): Promise<TxResult> {
-      return send(this.prepareReserve(voucher, signature));
+    async reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<TxResult> {
+      return write("reserve", [normalizeVoucher(voucher), assertSignature(signature)], undefined, options);
     },
 
-    async mintOnPurchase(args: MintOnPurchaseArgs): Promise<TxResult> {
-      const prepared = this.prepareMintOnPurchase(args);
-      return send(prepared.data, prepared.value);
+    async mintOnPurchase(args: MintOnPurchaseArgs, options?: WriteOptions): Promise<TxResult> {
+      // Reuse prepare* validation, then write by name so simulate/receipt work.
+      client.prepareMintOnPurchase(args);
+      return write("mintOnPurchase", [assertUint(args.rangeId, "rangeId"), assertUint(args.tokenId, "tokenId"), args.tokenURI], assertUint(args.value, "value"), options);
     },
 
-    async invalidateVouchers(voucherHashes: Hex[]): Promise<TxResult> {
-      return send(this.prepareInvalidateVouchers(voucherHashes));
+    async invalidateVouchers(voucherHashes: Hex[], options?: WriteOptions): Promise<TxResult> {
+      client.prepareInvalidateVouchers(voucherHashes);
+      return write("invalidateVouchers", [voucherHashes], undefined, options);
     },
 
-    async withdraw(): Promise<TxResult> {
-      return send(encodeFunctionData({ abi: storefrontAbi, functionName: "withdraw" }));
+    async withdraw(options?: WriteOptions): Promise<TxResult> {
+      return write("withdraw", [], undefined, options);
     },
   };
+
+  return client;
 }
