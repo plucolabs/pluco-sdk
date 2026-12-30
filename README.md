@@ -13,6 +13,14 @@ TypeScript client for the PLUCO Storefront (`PLUCOStorefrontV2`): typed viem rea
 npm install @plucolabs/pluco-sdk viem
 ```
 
+Until it is published on npm, install it straight from this repo — `prepare` builds `dist/` during install:
+
+```bash
+npm install github:plucolabs/pluco-sdk#main viem
+```
+
+Or pack it (`npm pack` runs `prepare` first) and depend on the tarball.
+
 Node 22 or newer.
 
 ## Usage
