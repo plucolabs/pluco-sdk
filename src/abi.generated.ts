@@ -371,7 +371,7 @@ export const plucoStorefrontAbi = [
     ],
     "outputs": [
       {
-        "name": "",
+        "name": "mintedTokenId",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -1548,6 +1548,16 @@ export const plucoStorefrontAbi = [
         "internalType": "uint256"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "EmptyName",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "EmptySymbol",
+    "inputs": []
   },
   {
     "type": "error",

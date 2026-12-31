@@ -77,6 +77,10 @@ export interface StorefrontClient {
   prepareMintOnPurchase(args: MintOnPurchaseArgs): { data: Hex; value: bigint };
   /** Encode calldata for `invalidateVouchers`. */
   prepareInvalidateVouchers(voucherHashes: Hex[]): Hex;
+  /** Encode calldata for `withdraw` (connected account's credits to itself). */
+  prepareWithdraw(): Hex;
+  /** Encode calldata for `withdrawTo`; zero recipient rejected client-side. */
+  prepareWithdrawTo(recipient: Address): Hex;
   /** Send a `reserve` transaction and return its hash (and receipt if requested). */
   reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<TxResult>;
   /** Send a `mintOnPurchase` transaction with the required value. */
@@ -533,6 +537,18 @@ export function createStorefront<
       });
     },
 
+    prepareWithdraw(): Hex {
+      return encodeFunctionData({ abi: storefrontAbi, functionName: "withdraw", args: [] });
+    },
+
+    prepareWithdrawTo(recipient: Address): Hex {
+      const to = assertAddress(recipient, "recipient");
+      if (to === zeroAddress) {
+        throw new PlucoSdkError("Invalid recipient address: must not be the zero address");
+      }
+      return encodeFunctionData({ abi: storefrontAbi, functionName: "withdrawTo", args: [to] });
+    },
+
     async reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<TxResult> {
       return write("reserve", [normalizeVoucher(voucher), assertSignature(signature)], undefined, options);
     },
@@ -568,11 +584,9 @@ export function createStorefront<
     },
 
     async withdrawTo(recipient: Address, options?: WriteOptions): Promise<TxResult> {
-      const to = assertAddress(recipient, "recipient");
-      if (to === zeroAddress) {
-        throw new PlucoSdkError("Invalid recipient address: must not be the zero address");
-      }
-      return write("withdrawTo", [to], undefined, options);
+      // Validate via the encoder (zero/malformed recipient), then write by name.
+      client.prepareWithdrawTo(recipient);
+      return write("withdrawTo", [assertAddress(recipient, "recipient")], undefined, options);
     },
   };
 

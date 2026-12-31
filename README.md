@@ -74,7 +74,7 @@ await walletClient.sendTransaction({ account, chain: base, to: storefront.addres
 - Voucher helpers: `hashVoucher`, `validateVoucher`, `normalizeVoucher`, `voucherDomain`, `voucherTypedData`, `signVoucher`, `VOUCHER_TYPEHASH`, `STOREFRONT_NAME` (`"PLUCOStorefront"`), `STOREFRONT_VERSION` (`"1"`)
 - Fee math: `quoteFee`, `splitPrice`, `quoteRoyalty`, `DEFAULT_FEE_BPS` (250 = 2.5%, the deployment default), `MAX_FEE_BPS` (1000), `MAX_ROYALTY_BPS` (2000), `BPS_DENOMINATOR`. Quotes truncate exactly like the contract's `Math.mulDiv`. The default is only a default — a deployed storefront's fee is `getFeeBps()` on-chain and the owner can change it, so quote against that when the exact split matters.
 - Errors: client-side validation throws `PlucoSdkError` (with a stable `code`) before any RPC; a write that waits for its receipt and reverts throws `TransactionRevertedError` with the hash and receipt attached, instead of resolving like a success.
-- Contract client (`createStorefront(publicClient, walletClient, address)`): reads `getRange`, `getVoucherRange`, `isVoucherUsed`, `isVoucherInvalidated`, `isNonceUsed`, `getTokenRange`, `getTokenCreator`, `getCredits`, `royaltyInfo`, `domainSeparator`, `hashVoucher`, `getFeeBps`, `getRoyaltyBps`, `getTreasury`, `getVoucherSigner`, `getOwner`, `getTotalSupply`, `getRangeCount`, `getMaxSupply`, `getMaxRangeSize`, `isMinted`, `getTokenURI`, `getName`, `getSymbol`; writes `reserve`, `mintOnPurchase`, `invalidateVouchers`, `withdraw`, `withdrawTo`; calldata encoders `prepareReserve`, `prepareMintOnPurchase`, `prepareInvalidateVouchers`
+- Contract client (`createStorefront(publicClient, walletClient, address)`): reads `getRange`, `getVoucherRange`, `isVoucherUsed`, `isVoucherInvalidated`, `isNonceUsed`, `getTokenRange`, `getTokenCreator`, `getCredits`, `royaltyInfo`, `domainSeparator`, `hashVoucher`, `getFeeBps`, `getRoyaltyBps`, `getTreasury`, `getVoucherSigner`, `getOwner`, `getTotalSupply`, `getRangeCount`, `getMaxSupply`, `getMaxRangeSize`, `isMinted`, `getTokenURI`, `getName`, `getSymbol`; writes `reserve`, `mintOnPurchase`, `invalidateVouchers`, `withdraw`, `withdrawTo`; calldata encoders `prepareReserve`, `prepareMintOnPurchase`, `prepareInvalidateVouchers`, `prepareWithdraw`, `prepareWithdrawTo` (every write can be encoded for an external signer/multisig)
 - ABI exports: `storefrontAbi` / `plucoStorefrontAbi` (the full contract ABI, generated from the pluco-core artifact — see below), `voucherTuple`, plus the types in `src/types.ts`
 - Every write accepts `WriteOptions`: `{ simulate: true }` runs `eth_call` first so a reverting write throws before gas is spent, `{ waitForReceipt: true }` (or `{ confirmations: n }`) waits and returns the receipt on the result:
 
@@ -106,7 +106,21 @@ npm run check:abi      # fail if it has drifted from the core artifact
 - `npm test` — vitest; the storefront suite runs against anvil at `ANVIL_RPC_URL` (default `http://127.0.0.1:8545`), deploying the real `PlucoStorefront` when the pluco-core artifact is present and the mock fixture otherwise
 - `npm run test:package` — smoke test importing the built ESM and CJS bundles (run `npm run build` first)
 - `npm run test:coverage` — vitest with v8 coverage
-- `npm publish` runs `prepublishOnly` (typecheck, lint, build, package smoke test) automatically
+- `npm run test:unit` — vitest without the anvil storefront suite
+- `npm run pack:check` — offline tarball/metadata verification (`npm pack --dry-run`): required files present, nothing forbidden, publish metadata sane
+- `npm publish` runs `prepublishOnly` (typecheck, lint, build, unit tests, `pack:check`) automatically
+
+## Publishing
+
+Status: **not yet on npm.** `@plucolabs/pluco-sdk` (and the `plucolabs` scope) are unclaimed; the package is publish-shaped and `pack:check` passes, but publishing needs an npm account/org, which is a one-time manual step:
+
+1. Create a free npm account (npmjs.com) and enable 2FA.
+2. Create the free `plucolabs` organization (npmjs.com/org/create — free for public packages).
+3. `npm login` (or create a granular access token scoped to `@plucolabs/*` with publish permission and use it in CI).
+4. From a clean checkout of the release commit: `npm ci && npm publish` — `prepublishOnly` gates it. Scoped packages publish private by default; `publishConfig.access: "public"` in `package.json` already handles that.
+5. Verify: `npm view @plucolabs/pluco-sdk` and a scratch `npm install @plucolabs/pluco-sdk viem`.
+
+Once publishing from CI, add `--provenance` to the release workflow's publish step (needs `id-token: write`); do not put `provenance: true` back in `publishConfig`, it breaks manual publishes.
 
 ## Licence
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPublicClient, createWalletClient, http, keccak256, toHex, type Address } from "viem";
+import { createPublicClient, createWalletClient, decodeFunctionData, http, keccak256, toHex, type Address } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { base as baseChain, mainnet } from "viem/chains";
 import {
@@ -13,6 +13,7 @@ import {
   voucherTypedData,
   VOUCHER_TYPEHASH,
   normalizeVoucher,
+  storefrontAbi,
 } from "../src/index.js";
 import type { Voucher } from "../src/types.js";
 
@@ -238,6 +239,25 @@ describe("adversarial comb regressions", () => {
     await expect(storefront.withdrawTo(zero)).rejects.toThrow(/recipient address: must not be the zero address/);
     await expect(storefront.withdrawTo("0xbad" as Address)).rejects.toThrow(/recipient address/);
     await expect(storefront.withdrawTo(account.address, { confirmations: 0 })).rejects.toThrow(/confirmations/);
+  });
+
+  it("encodes withdraw / withdrawTo calldata and validates the recipient", () => {
+    const withdrawData = storefront.prepareWithdraw();
+    expect(decodeFunctionData({ abi: storefrontAbi, data: withdrawData })).toEqual({
+      functionName: "withdraw",
+      args: undefined,
+    });
+    const toData = storefront.prepareWithdrawTo(account.address);
+    expect(decodeFunctionData({ abi: storefrontAbi, data: toData })).toEqual({
+      functionName: "withdrawTo",
+      args: [account.address],
+    });
+    // Lowercase recipient is checksummed in the encoded calldata.
+    expect(storefront.prepareWithdrawTo(account.address.toLowerCase() as Address)).toBe(toData);
+    expect(() => storefront.prepareWithdrawTo("0x0000000000000000000000000000000000000000")).toThrow(
+      /recipient address: must not be the zero address/,
+    );
+    expect(() => storefront.prepareWithdrawTo("0xbad" as Address)).toThrow(/recipient address/);
   });
 
   it("rejects mint args that can only revert and URIs with whitespace", () => {

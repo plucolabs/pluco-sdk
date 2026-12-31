@@ -1,8 +1,9 @@
 {
   "name": "@plucolabs/pluco-sdk",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "TypeScript SDK for the Pluco Storefront (pluco-core PlucoStorefront, EIP-712 domain PLUCOStorefront): typed viem reads and writes for reserve, mint-on-purchase, invalidateVouchers, credits, fee/royalty quotes and royaltyInfo",
   "license": "MIT",
+  "author": "vectolith",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.cjs",
@@ -34,19 +35,21 @@
   },
   "publishConfig": {
     "access": "public",
-    "provenance": true
+    "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
     "build": "tsup && tsc -p tsconfig.build.json && node scripts/copy-dcts.mjs",
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
+    "lint": "oxlint src test scripts tsup.config.ts vitest.config.ts",
     "test": "vitest run",
+    "test:unit": "vitest run --exclude test/storefront.test.ts",
     "test:coverage": "vitest run --coverage",
     "test:package": "vitest run test/package.test.ts",
+    "pack:check": "node scripts/check-pack.mjs",
     "generate:abi": "node scripts/generate-abi.mjs",
     "check:abi": "node scripts/generate-abi.mjs --check",
-    "prepublishOnly": "npm run typecheck && npm run lint && npm run build && npm run test:package",
-    "lint": "oxlint src test scripts tsup.config.ts vitest.config.ts"
+    "prepublishOnly": "npm run typecheck && npm run lint && npm run build && npm run test:unit && npm run pack:check"
   },
   "keywords": [
     "pluco",
@@ -55,11 +58,14 @@
     "viem",
     "base",
     "erc721",
-    "eip712"
+    "eip712",
+    "typescript",
+    "erc2981",
+    "nft"
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/plucolabs/pluco-sdk.git"
+    "url": "git+https://github.com/plucolabs/pluco-sdk.git"
   },
   "homepage": "https://github.com/plucolabs/pluco-sdk#readme",
   "bugs": {

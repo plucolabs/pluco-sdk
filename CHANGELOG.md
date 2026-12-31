@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+- Calldata encoders completed: `prepareWithdraw()` and `prepareWithdrawTo(recipient)` join `prepareReserve` / `prepareMintOnPurchase` / `prepareInvalidateVouchers`, so every write can be encoded for an external signer, batcher or multisig without sending through the SDK. `prepareWithdrawTo` rejects a zero or malformed recipient client-side, same as `withdrawTo`.
+- Aligned to pluco-core 8de1554: regenerated ABI (`mintOnPurchase` now names its `mintedTokenId` return; `EmptyName` / `EmptySymbol` errors in).
+- Publish readiness: `npm run pack:check` (`scripts/check-pack.mjs`) verifies the tarball shape and publish metadata offline — required dist/src/docs files present, no tests/scripts/CI/env files, scoped-public access, no runtime dependencies, viem peer present. `publishConfig.provenance` removed (it breaks a first manual publish; enable provenance in the release workflow once publishing from CI). `prepublishOnly` now runs typecheck, lint, build, unit tests and `pack:check`. README documents the exact first-publish steps. Not yet published to npm: `@plucolabs/pluco-sdk` is unclaimed and needs the free `plucolabs` npm org (see README "Publishing").
+
 ## 0.3.1
 
 - Aligned to pluco-core b46ac3e (adversarial comb): regenerated `src/abi.generated.ts` from the rebuilt core artifact (`withdrawTo` / `WithdrawnTo` / `EmptyTokenURI` in, ECDSA errors out — core now verifies voucher signatures via SignatureChecker). New `withdrawTo(recipient, options)` write (zero recipient rejected client-side). Signature validation now passes longer-than-65-byte ERC-1271 contract-wallet signatures through (the signer contract decides on-chain) while keeping full ECDSA shape checks for 64/65-byte EOA signatures. Mock fixture mirrors `withdrawTo`/`WithdrawnTo` and the empty-token-URI revert.
