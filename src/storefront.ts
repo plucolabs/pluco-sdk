@@ -3,6 +3,7 @@ import {
   getAddress,
   isAddress,
   isHex,
+  zeroAddress,
   type Address,
   type Hex,
   type PublicClient,
@@ -12,6 +13,7 @@ import {
   type Transport,
 } from "viem";
 import { storefrontAbi } from "./abi.js";
+import { PlucoSdkError, TransactionRevertedError } from "./errors.js";
 import type { MintOnPurchaseArgs, Range, RoyaltyInfo, TxResult, Voucher, WriteOptions } from "./types.js";
 import { normalizeVoucher, signVoucher } from "./voucher.js";
 
@@ -37,6 +39,32 @@ export interface StorefrontClient {
   getCredits(account: Address): Promise<bigint>;
   /** EIP-2981 royalty receiver and amount for a token sale price. */
   royaltyInfo(tokenId: bigint, salePrice: bigint): Promise<RoyaltyInfo>;
+  /** Current protocol fee in bps (250 = 2.5% at deployment; owner-adjustable, cap 1000). */
+  getFeeBps(): Promise<number>;
+  /** Current EIP-2981 royalty in bps (owner-adjustable, cap 2000). */
+  getRoyaltyBps(): Promise<number>;
+  /** Treasury address credited with protocol fees. */
+  getTreasury(): Promise<Address>;
+  /** Address whose EIP-712 signature a voucher needs to reserve. */
+  getVoucherSigner(): Promise<Address>;
+  /** Contract owner (the only account that can invalidate vouchers / set fees). */
+  getOwner(): Promise<Address>;
+  /** Tokens minted so far. */
+  getTotalSupply(): Promise<bigint>;
+  /** Ranges reserved so far; also the latest range id. */
+  getRangeCount(): Promise<bigint>;
+  /** Immutable supply cap (also the highest reservable token id). */
+  getMaxSupply(): Promise<bigint>;
+  /** Immutable cap on tokens per reserved range. */
+  getMaxRangeSize(): Promise<bigint>;
+  /** True once a token id has been minted. */
+  isMinted(tokenId: bigint): Promise<boolean>;
+  /** Metadata URI of a minted token (reverts on-chain for unminted ids). */
+  getTokenURI(tokenId: bigint): Promise<string>;
+  /** ERC-721 collection name. */
+  getName(): Promise<string>;
+  /** ERC-721 collection symbol. */
+  getSymbol(): Promise<string>;
   /** EIP-712 domain separator of the storefront. */
   domainSeparator(): Promise<Hex>;
   /** Hash a voucher through the contract (cross-check for local `hashVoucher`). */
@@ -60,46 +88,83 @@ export interface StorefrontClient {
 }
 
 function assertAddress(value: string, name: string): Address {
-  if (typeof value !== "string" || !isAddress(value, { strict: false })) throw new Error(`Invalid ${name} address`);
+  if (typeof value !== "string" || !isAddress(value)) throw new PlucoSdkError(`Invalid ${name} address`);
   return getAddress(value);
 }
 
 function assertBytes32(value: string, name: string): Hex {
   if (typeof value !== "string" || !isHex(value, { strict: true }) || value.length !== 66) {
-    throw new Error(`Invalid ${name}: expected a 32-byte hex string`);
+    throw new PlucoSdkError(`Invalid ${name}: expected a 32-byte hex string`);
   }
   return value;
 }
+
+const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 
 /**
  * A voucher signature the contract's ECDSA.recover can accept: 65-byte
- * (r, s, v) or 64-byte EIP-2098 compact (r, vs). Anything else can only
- * revert on-chain, so reject it before encoding or sending.
+ * (r, s, v) or 64-byte EIP-2098 compact (r, vs), with r and s in range and
+ * s in the lower half of the curve order (OpenZeppelin ECDSA rejects
+ * malleable high-s signatures and any v other than 27/28). Anything else
+ * can only revert on-chain, so reject it before encoding or sending.
  */
 function assertSignature(value: string): Hex {
   if (typeof value !== "string" || !isHex(value, { strict: true }) || (value.length !== 130 && value.length !== 132)) {
-    throw new Error("Invalid signature: expected a 64- or 65-byte hex signature");
+    throw new PlucoSdkError("Invalid signature: expected a 64- or 65-byte hex signature");
+  }
+  const r = BigInt(`0x${value.slice(2, 66)}`);
+  let s: bigint;
+  if (value.length === 132) {
+    s = BigInt(`0x${value.slice(66, 130)}`);
+    const v = Number.parseInt(value.slice(130, 132), 16);
+    if (v !== 27 && v !== 28) throw new PlucoSdkError("Invalid signature: v must be 27 or 28");
+  } else {
+    // EIP-2098: top bit of vs is the y-parity, the rest is s.
+    s = BigInt(`0x${value.slice(66, 130)}`) & ((1n << 255n) - 1n);
+  }
+  if (r === 0n || r >= SECP256K1_N) throw new PlucoSdkError("Invalid signature: r out of range");
+  if (s === 0n || s > SECP256K1_N / 2n) {
+    throw new PlucoSdkError("Invalid signature: s out of range (malleable high-s signatures revert on-chain)");
   }
   return value;
 }
 
-function assertUint(value: bigint, name: string): bigint {
+const UINT256_MAX = 2n ** 256n - 1n;
+
+function assertUint(value: bigint | number, name: string): bigint {
   if (typeof value === "number" && Number.isSafeInteger(value)) value = BigInt(value);
-  if (typeof value !== "bigint") throw new Error(`Invalid ${name}: expected a bigint`);
-  if (value < 0n) throw new Error(`Invalid ${name}: must not be negative`);
+  if (typeof value !== "bigint") {
+    throw new PlucoSdkError(`Invalid ${name}: expected a bigint or safe integer (ids/amounts above 2^53 need bigint)`);
+  }
+  if (value < 0n) throw new PlucoSdkError(`Invalid ${name}: must not be negative`);
+  if (value > UINT256_MAX) throw new PlucoSdkError(`Invalid ${name}: out of uint256 range`);
   return value;
 }
 
+function assertPositiveUint(value: bigint | number, name: string): bigint {
+  const parsed = assertUint(value, name);
+  if (parsed === 0n) throw new PlucoSdkError(`Invalid ${name}: must be greater than zero`);
+  return parsed;
+}
+
 function assertWriteOptions(options?: WriteOptions): Required<Pick<WriteOptions, "simulate" | "waitForReceipt">> & {
-  confirmations?: number;
+  confirmations: number | undefined;
 } {
-  if (options === undefined) return { simulate: false, waitForReceipt: false };
-  if (!options || typeof options !== "object") throw new Error("Invalid write options: expected an object");
+  if (options === undefined) return { simulate: false, waitForReceipt: false, confirmations: undefined };
+  if (!options || typeof options !== "object" || Array.isArray(options)) {
+    throw new PlucoSdkError("Invalid write options: expected an object");
+  }
+  // A typo'd key (e.g. waitForReciept) must not silently drop the option.
+  for (const key of Object.keys(options)) {
+    if (key !== "simulate" && key !== "waitForReceipt" && key !== "confirmations") {
+      throw new PlucoSdkError(`Invalid write options: unknown option "${key}"`);
+    }
+  }
   const { simulate = false, waitForReceipt = false, confirmations } = options;
-  if (typeof simulate !== "boolean") throw new Error("Invalid simulate option: expected a boolean");
-  if (typeof waitForReceipt !== "boolean") throw new Error("Invalid waitForReceipt option: expected a boolean");
+  if (typeof simulate !== "boolean") throw new PlucoSdkError("Invalid simulate option: expected a boolean");
+  if (typeof waitForReceipt !== "boolean") throw new PlucoSdkError("Invalid waitForReceipt option: expected a boolean");
   if (confirmations !== undefined && (!Number.isSafeInteger(confirmations) || confirmations <= 0)) {
-    throw new Error("Invalid confirmations option: expected a positive integer");
+    throw new PlucoSdkError("Invalid confirmations option: expected a positive integer");
   }
   return { simulate, waitForReceipt: waitForReceipt || confirmations !== undefined, confirmations };
 }
@@ -108,23 +173,52 @@ function assertWriteOptions(options?: WriteOptions): Required<Pick<WriteOptions,
  * Create a storefront client for `address` on the clients' chain.
  * Throws if `address` is not a valid Ethereum address.
  */
-export function createStorefront(
-  publicClient: PublicClient,
-  walletClient: WalletClient<Transport, Chain | undefined, Account>,
+export function createStorefront<
+  TPublicChain extends Chain | undefined = Chain | undefined,
+  TWalletChain extends Chain | undefined = Chain | undefined,
+>(
+  publicClient: PublicClient<Transport, TPublicChain>,
+  walletClient: WalletClient<Transport, TWalletChain, Account>,
   address: Address,
 ): StorefrontClient {
-  if (!publicClient || typeof publicClient.readContract !== "function") {
-    throw new Error("Invalid publicClient: expected a viem PublicClient");
+  if (
+    !publicClient ||
+    typeof publicClient.readContract !== "function" ||
+    typeof publicClient.simulateContract !== "function" ||
+    typeof publicClient.waitForTransactionReceipt !== "function" ||
+    typeof publicClient.getChainId !== "function"
+  ) {
+    throw new PlucoSdkError("Invalid publicClient: expected a viem PublicClient");
   }
-  if (!walletClient || typeof walletClient.writeContract !== "function" || !walletClient.account) {
-    throw new Error("Invalid walletClient: expected a viem WalletClient with an account");
+  if (
+    !walletClient ||
+    typeof walletClient.writeContract !== "function" ||
+    typeof walletClient.signTypedData !== "function" ||
+    !walletClient.account
+  ) {
+    throw new PlucoSdkError("Invalid walletClient: expected a viem WalletClient with an account");
   }
-  let storefront: Address;
-  try {
-    storefront = getAddress(address);
-  } catch {
-    throw new Error(`Invalid storefront address: ${String(address)}`);
+  if (publicClient.chain && walletClient.chain && publicClient.chain.id !== walletClient.chain.id) {
+    throw new PlucoSdkError(
+      `Public client is on chain ${publicClient.chain.id} but wallet client is on chain ${walletClient.chain.id}; ` +
+        "reads, simulation and writes would target different networks",
+      "CHAIN_MISMATCH",
+    );
   }
+  if (typeof address !== "string" || !isAddress(address)) {
+    throw new PlucoSdkError("Invalid storefront address");
+  }
+  const storefront = getAddress(address);
+  if (storefront === zeroAddress) {
+    // A write to the zero address "succeeds" as a plain transfer: a payable
+    // mint would burn its value instead of minting.
+    throw new PlucoSdkError("Invalid storefront address: must not be the zero address");
+  }
+
+  // viem client types are invariant in their chain parameter; the runtime
+  // checks above are what actually guard the pairing.
+  const pub = publicClient as unknown as PublicClient;
+  const wallet = walletClient as unknown as WalletClient<Transport, Chain | undefined, Account>;
 
   async function write(
     functionName: "reserve" | "mintOnPurchase" | "invalidateVouchers" | "withdraw",
@@ -134,18 +228,18 @@ export function createStorefront(
   ): Promise<TxResult> {
     const opts = assertWriteOptions(options);
     if (opts.simulate) {
-      await publicClient.simulateContract({
+      await pub.simulateContract({
         address: storefront,
         abi: storefrontAbi,
         functionName,
         args,
-        account: walletClient.account,
+        account: wallet.account,
         value,
       } as never);
     }
-    const hash = await walletClient.writeContract({
-      account: walletClient.account,
-      chain: walletClient.chain,
+    const hash = await wallet.writeContract({
+      account: wallet.account,
+      chain: wallet.chain,
       address: storefront,
       abi: storefrontAbi,
       functionName,
@@ -153,7 +247,8 @@ export function createStorefront(
       value,
     } as never);
     if (!opts.waitForReceipt) return { hash };
-    const receipt = await publicClient.waitForTransactionReceipt({ hash, confirmations: opts.confirmations });
+    const receipt = await pub.waitForTransactionReceipt({ hash, confirmations: opts.confirmations });
+    if (receipt.status === "reverted") throw new TransactionRevertedError(hash, receipt);
     return { hash, receipt };
   }
 
@@ -162,26 +257,19 @@ export function createStorefront(
 
     async getRange(rangeId: bigint): Promise<Range> {
       const id = assertUint(rangeId, "rangeId");
-      const result = (await publicClient.readContract({
+      const result = (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "ranges",
         args: [id],
       })) as readonly [Hex, Address, Address, bigint, bigint, bigint, bigint];
-      return {
-        voucherHash: result[0],
-        creator: result[1],
-        buyer: result[2],
-        start: result[3],
-        end: result[4],
-        price: result[5],
-        expiresAt: result[6],
-      };
+      const [voucherHash, creator, buyer, start, end, price, expiresAt] = result;
+      return { voucherHash, creator, buyer, start, end, price, expiresAt };
     },
 
     async getVoucherRange(voucherHash: Hex): Promise<bigint> {
       assertBytes32(voucherHash, "voucherHash");
-      return (await publicClient.readContract({
+      return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "voucherRange",
@@ -191,7 +279,7 @@ export function createStorefront(
 
     async isVoucherUsed(voucherHash: Hex): Promise<boolean> {
       assertBytes32(voucherHash, "voucherHash");
-      return (await publicClient.readContract({
+      return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "usedVouchers",
@@ -201,7 +289,7 @@ export function createStorefront(
 
     async isVoucherInvalidated(voucherHash: Hex): Promise<boolean> {
       assertBytes32(voucherHash, "voucherHash");
-      return (await publicClient.readContract({
+      return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "invalidatedVouchers",
@@ -210,7 +298,7 @@ export function createStorefront(
     },
 
     async isNonceUsed(nonce: bigint): Promise<boolean> {
-      return (await publicClient.readContract({
+      return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "usedNonces",
@@ -219,7 +307,7 @@ export function createStorefront(
     },
 
     async getTokenRange(tokenId: bigint): Promise<bigint> {
-      return (await publicClient.readContract({
+      return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "tokenRange",
@@ -228,7 +316,7 @@ export function createStorefront(
     },
 
     async getTokenCreator(tokenId: bigint): Promise<Address> {
-      return (await publicClient.readContract({
+      return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "tokenCreator",
@@ -237,7 +325,7 @@ export function createStorefront(
     },
 
     async getCredits(account: Address): Promise<bigint> {
-      return (await publicClient.readContract({
+      return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "credits",
@@ -246,7 +334,7 @@ export function createStorefront(
     },
 
     async royaltyInfo(tokenId: bigint, salePrice: bigint): Promise<RoyaltyInfo> {
-      const [receiver, royaltyAmount] = (await publicClient.readContract({
+      const [receiver, royaltyAmount] = (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "royaltyInfo",
@@ -255,8 +343,114 @@ export function createStorefront(
       return { receiver, royaltyAmount };
     },
 
+    async getFeeBps(): Promise<number> {
+      return Number(
+        (await pub.readContract({ address: storefront, abi: storefrontAbi, functionName: "feeBps" })) as bigint,
+      );
+    },
+
+    async getRoyaltyBps(): Promise<number> {
+      return Number(
+        (await pub.readContract({
+          address: storefront,
+          abi: storefrontAbi,
+          functionName: "royaltyBps",
+        })) as bigint,
+      );
+    },
+
+    async getTreasury(): Promise<Address> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "treasury",
+      })) as Address;
+    },
+
+    async getVoucherSigner(): Promise<Address> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "voucherSigner",
+      })) as Address;
+    },
+
+    async getOwner(): Promise<Address> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "owner",
+      })) as Address;
+    },
+
+    async getTotalSupply(): Promise<bigint> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "totalSupply",
+      })) as bigint;
+    },
+
+    async getRangeCount(): Promise<bigint> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "rangeCount",
+      })) as bigint;
+    },
+
+    async getMaxSupply(): Promise<bigint> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "maxSupply",
+      })) as bigint;
+    },
+
+    async getMaxRangeSize(): Promise<bigint> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "maxRangeSize",
+      })) as bigint;
+    },
+
+    async isMinted(tokenId: bigint): Promise<boolean> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "mintedToken",
+        args: [assertUint(tokenId, "tokenId")],
+      })) as boolean;
+    },
+
+    async getTokenURI(tokenId: bigint): Promise<string> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "tokenURI",
+        args: [assertUint(tokenId, "tokenId")],
+      })) as string;
+    },
+
+    async getName(): Promise<string> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "name",
+      })) as string;
+    },
+
+    async getSymbol(): Promise<string> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "symbol",
+      })) as string;
+    },
+
     async domainSeparator(): Promise<Hex> {
-      return (await publicClient.readContract({
+      return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "domainSeparator",
@@ -264,7 +458,7 @@ export function createStorefront(
     },
 
     async hashVoucher(voucher: Voucher): Promise<Hex> {
-      return (await publicClient.readContract({
+      return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "hashVoucher",
@@ -273,7 +467,7 @@ export function createStorefront(
     },
 
     async signVoucher(voucher: Voucher): Promise<Hex> {
-      const chainId = walletClient.chain?.id ?? (await publicClient.getChainId());
+      const chainId = wallet.chain?.id ?? (await pub.getChainId());
       return signVoucher(walletClient, voucher, chainId, storefront);
     },
 
@@ -286,18 +480,21 @@ export function createStorefront(
     },
 
     prepareMintOnPurchase(args: MintOnPurchaseArgs): { data: Hex; value: bigint } {
-      if (!args || typeof args !== "object") throw new Error("Invalid mintOnPurchase args: expected an object");
-      const rangeId = assertUint(args.rangeId, "rangeId");
-      const tokenId = assertUint(args.tokenId, "tokenId");
-      const value = assertUint(args.value, "value");
-      if (typeof args.tokenURI !== "string" || args.tokenURI.length === 0) {
-        throw new Error("Invalid tokenURI: must not be empty");
+      if (!args || typeof args !== "object") throw new PlucoSdkError("Invalid mintOnPurchase args: expected an object");
+      // Range ids start at 1, token ids start at 1 and a reserved range price
+      // is always > 0, so zero in any of these can only revert on-chain.
+      const rangeId = assertPositiveUint(args.rangeId, "rangeId");
+      const tokenId = assertPositiveUint(args.tokenId, "tokenId");
+      const value = assertPositiveUint(args.value, "value");
+      const tokenURI = args.tokenURI;
+      if (typeof tokenURI !== "string" || tokenURI.length === 0 || /[\s\u0000-\u001f\u007f]/.test(tokenURI)) {
+        throw new PlucoSdkError("Invalid tokenURI: expected a non-empty URI without whitespace or control characters");
       }
       return {
         data: encodeFunctionData({
           abi: storefrontAbi,
           functionName: "mintOnPurchase",
-          args: [rangeId, tokenId, args.tokenURI],
+          args: [rangeId, tokenId, tokenURI],
         }),
         value,
       };
@@ -305,9 +502,18 @@ export function createStorefront(
 
     prepareInvalidateVouchers(voucherHashes: Hex[]): Hex {
       if (!Array.isArray(voucherHashes) || voucherHashes.length === 0) {
-        throw new Error("Invalid voucherHashes: expected a non-empty array");
+        throw new PlucoSdkError("Invalid voucherHashes: expected a non-empty array");
       }
       const hashes = voucherHashes.map((hash, i) => assertBytes32(hash, `voucherHashes[${i}]`));
+      const seen = new Set<string>();
+      for (const [i, hash] of hashes.entries()) {
+        const key = hash.toLowerCase();
+        if (key === `0x${"0".repeat(64)}`) {
+          throw new PlucoSdkError(`Invalid voucherHashes[${i}]: must not be the zero hash`);
+        }
+        if (seen.has(key)) throw new PlucoSdkError(`Invalid voucherHashes[${i}]: duplicate voucher hash`);
+        seen.add(key);
+      }
       return encodeFunctionData({
         abi: storefrontAbi,
         functionName: "invalidateVouchers",
@@ -320,14 +526,29 @@ export function createStorefront(
     },
 
     async mintOnPurchase(args: MintOnPurchaseArgs, options?: WriteOptions): Promise<TxResult> {
-      // Reuse prepare* validation, then write by name so simulate/receipt work.
-      client.prepareMintOnPurchase(args);
-      return write("mintOnPurchase", [assertUint(args.rangeId, "rangeId"), assertUint(args.tokenId, "tokenId"), args.tokenURI], assertUint(args.value, "value"), options);
+      // Validate and capture every field exactly once, then write by name so
+      // simulate/receipt work. (Re-reading args after validation would let a
+      // getter swap in different values than the ones that were checked.)
+      if (!args || typeof args !== "object") throw new PlucoSdkError("Invalid mintOnPurchase args: expected an object");
+      const captured: MintOnPurchaseArgs = {
+        rangeId: args.rangeId,
+        tokenId: args.tokenId,
+        tokenURI: args.tokenURI,
+        value: args.value,
+      };
+      const { value } = client.prepareMintOnPurchase(captured);
+      return write(
+        "mintOnPurchase",
+        [assertPositiveUint(captured.rangeId, "rangeId"), assertPositiveUint(captured.tokenId, "tokenId"), captured.tokenURI],
+        value,
+        options,
+      );
     },
 
     async invalidateVouchers(voucherHashes: Hex[], options?: WriteOptions): Promise<TxResult> {
-      client.prepareInvalidateVouchers(voucherHashes);
-      return write("invalidateVouchers", [voucherHashes], undefined, options);
+      const captured = Array.isArray(voucherHashes) ? [...voucherHashes] : voucherHashes;
+      client.prepareInvalidateVouchers(captured);
+      return write("invalidateVouchers", [captured], undefined, options);
     },
 
     async withdraw(options?: WriteOptions): Promise<TxResult> {

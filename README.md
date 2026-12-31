@@ -2,10 +2,12 @@
 
 [![CI](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github)](https://github.com/plucolabs/pluco-sdk/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript)](package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript)](tsconfig.json)
 [![viem](https://img.shields.io/badge/viem-typed%20reads%20%26%20writes-F5A623)](https://viem.sh)
 
 TypeScript client for the Pluco Storefront (pluco-core `PlucoStorefront`, EIP-712 domain `PLUCOStorefront` version `1`): typed viem reads and writes for voucher range reservations, mint-on-purchase, voucher invalidation, credits and EIP-2981 `royaltyInfo`, plus EIP-712 voucher hashing and signing that match the contract.
+
+Scope: this SDK covers the **storefront only**. The pluco-core marketplace, factory, registry and per-creator collections are not wrapped here (their ABIs are not exported either); use viem directly for those. ERC-721 transfers/approvals on the storefront are likewise plain viem calls against `storefrontAbi`.
 
 ## Install
 
@@ -35,11 +37,11 @@ const account = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
 const publicClient = createPublicClient({ chain: base, transport: http(process.env.RPC_URL) });
 const walletClient = createWalletClient({ account, chain: base, transport: http(process.env.RPC_URL) });
 
-const storefront = createStorefront(publicClient, walletClient, "0xStorefrontAddress");
+const storefront = createStorefront(publicClient, walletClient, "0x1111111111111111111111111111111111111111"); // your deployed PlucoStorefront
 
 // Voucher fields; buyer: zero address leaves the range open to any buyer.
 const voucher = {
-  creator: "0xCreatorAddress" as `0x${string}`,
+  creator: account.address,
   rangeStart: 1n,
   rangeEnd: 3n,
   price: parseEther("0.1"),
@@ -70,7 +72,9 @@ await walletClient.sendTransaction({ account, chain: base, to: storefront.addres
 ## API
 
 - Voucher helpers: `hashVoucher`, `validateVoucher`, `normalizeVoucher`, `voucherDomain`, `voucherTypedData`, `signVoucher`, `VOUCHER_TYPEHASH`, `STOREFRONT_NAME` (`"PLUCOStorefront"`), `STOREFRONT_VERSION` (`"1"`)
-- Contract client (`createStorefront(publicClient, walletClient, address)`): reads `getRange`, `getVoucherRange`, `isVoucherUsed`, `isVoucherInvalidated`, `isNonceUsed`, `getTokenRange`, `getTokenCreator`, `getCredits`, `royaltyInfo`, `domainSeparator`, `hashVoucher`; writes `reserve`, `mintOnPurchase`, `invalidateVouchers`, `withdraw`; calldata encoders `prepareReserve`, `prepareMintOnPurchase`, `prepareInvalidateVouchers`
+- Fee math: `quoteFee`, `splitPrice`, `quoteRoyalty`, `DEFAULT_FEE_BPS` (250 = 2.5%, the deployment default), `MAX_FEE_BPS` (1000), `MAX_ROYALTY_BPS` (2000), `BPS_DENOMINATOR`. Quotes truncate exactly like the contract's `Math.mulDiv`. The default is only a default — a deployed storefront's fee is `getFeeBps()` on-chain and the owner can change it, so quote against that when the exact split matters.
+- Errors: client-side validation throws `PlucoSdkError` (with a stable `code`) before any RPC; a write that waits for its receipt and reverts throws `TransactionRevertedError` with the hash and receipt attached, instead of resolving like a success.
+- Contract client (`createStorefront(publicClient, walletClient, address)`): reads `getRange`, `getVoucherRange`, `isVoucherUsed`, `isVoucherInvalidated`, `isNonceUsed`, `getTokenRange`, `getTokenCreator`, `getCredits`, `royaltyInfo`, `domainSeparator`, `hashVoucher`, `getFeeBps`, `getRoyaltyBps`, `getTreasury`, `getVoucherSigner`, `getOwner`, `getTotalSupply`, `getRangeCount`, `getMaxSupply`, `getMaxRangeSize`, `isMinted`, `getTokenURI`, `getName`, `getSymbol`; writes `reserve`, `mintOnPurchase`, `invalidateVouchers`, `withdraw`; calldata encoders `prepareReserve`, `prepareMintOnPurchase`, `prepareInvalidateVouchers`
 - ABI exports: `storefrontAbi` / `plucoStorefrontAbi` (the full contract ABI, generated from the pluco-core artifact — see below), `voucherTuple`, plus the types in `src/types.ts`
 - Every write accepts `WriteOptions`: `{ simulate: true }` runs `eth_call` first so a reverting write throws before gas is spent, `{ waitForReceipt: true }` (or `{ confirmations: n }`) waits and returns the receipt on the result:
 
@@ -81,7 +85,7 @@ const { hash, receipt } = await storefront.reserve(voucher, signature, {
 });
 ```
 
-Voucher and hash arguments are validated before use; invalid addresses (including a zero creator), hashes, signature lengths, ranges, prices and non-integer numerics throw an `Error` naming the field.
+Voucher and hash arguments are validated before use; invalid addresses (including a zero creator, a zero storefront/verifying contract, and mixed-case addresses with a bad EIP-55 checksum), hashes, signatures (length, `v`, and `r`/`s` range including malleable high-`s`), ranges, prices, ids/amounts outside uint256, and non-integer or unsafe numerics throw a `PlucoSdkError` naming the field. Token ids and wei amounts above 2^53 must be `bigint`. Public/wallet clients bound to different chains are rejected at construction.
 
 ## ABI generation
 
@@ -96,12 +100,13 @@ npm run check:abi      # fail if it has drifted from the core artifact
 
 ## Scripts
 
-- `npm run build` — ESM + CJS + `.d.ts` via tsup
-- `npm run typecheck` — `tsc --noEmit`
+- `npm run build` — ESM + CJS + `.d.ts`/`.d.cts` via tsup and `tsc`
+- `npm run lint` — oxlint
+- `npm run typecheck` — `tsc --noEmit` over `src`, `test` and the config files
 - `npm test` — vitest; the storefront suite runs against anvil at `ANVIL_RPC_URL` (default `http://127.0.0.1:8545`), deploying the real `PlucoStorefront` when the pluco-core artifact is present and the mock fixture otherwise
 - `npm run test:package` — smoke test importing the built ESM and CJS bundles (run `npm run build` first)
 - `npm run test:coverage` — vitest with v8 coverage
-- `npm publish` runs `prepublishOnly` (typecheck, build, package smoke test) automatically
+- `npm publish` runs `prepublishOnly` (typecheck, lint, build, package smoke test) automatically
 
 ## Licence
 

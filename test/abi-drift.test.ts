@@ -22,7 +22,7 @@ describe("generated ABI", () => {
     expect(STOREFRONT_NAME).toBe("PLUCOStorefront");
     expect(STOREFRONT_VERSION).toBe("1");
     expect(storefrontAbi).toBe(plucoStorefrontAbi);
-    const names = new Set(storefrontAbi.map((e) => ("name" in e ? e.name : e.type)));
+    const names = new Set<string>(storefrontAbi.map((e) => ("name" in e ? e.name : e.type)));
     for (const name of [
       "reserve",
       "mintOnPurchase",
@@ -42,6 +42,17 @@ describe("generated ABI", () => {
       "RoyaltySet",
       "BadSupply",
       "BadRangeSize",
+      "feeBps",
+      "royaltyBps",
+      "treasury",
+      "voucherSigner",
+      "owner",
+      "totalSupply",
+      "rangeCount",
+      "maxSupply",
+      "maxRangeSize",
+      "mintedToken",
+      "tokenURI",
     ]) {
       expect(names.has(name), `missing ABI entry ${name}`).toBe(true);
     }

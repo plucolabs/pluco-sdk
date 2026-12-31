@@ -13,11 +13,14 @@ import {
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { createStorefront, hashVoucher, voucherDomain } from "../src/index.js";
+import { createStorefront, hashVoucher, quoteFee, splitPrice, voucherDomain } from "../src/index.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+const testDir = dirname(fileURLToPath(import.meta.url));
 const RPC_URL = process.env.ANVIL_RPC_URL ?? "http://127.0.0.1:8545";
 const ANVIL_PK = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+// Anvil's well-known local test accounts 1 and 2 (never real funds).
+const SIGNER_PK = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
+const TREASURY_PK = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
 
 const anvil = defineChain({
   id: 31337,
@@ -27,7 +30,7 @@ const anvil = defineChain({
 });
 
 function compileFixture(): { abi: any; bytecode: Hex } {
-  const source = readFileSync(resolve(__dirname, "fixtures/MockStorefront.sol"), "utf8");
+  const source = readFileSync(resolve(testDir, "fixtures/MockStorefront.sol"), "utf8");
   const input = {
     language: "Solidity",
     sources: { "MockStorefront.sol": { content: source } },
@@ -46,7 +49,7 @@ function compileFixture(): { abi: any; bytecode: Hex } {
 }
 
 const CORE_ARTIFACT = resolve(
-  __dirname,
+  testDir,
   process.env.PLUCO_CORE_ARTIFACT ?? "../../pluco-core/out/PlucoStorefront.sol/PlucoStorefront.json",
 );
 
@@ -54,29 +57,30 @@ const CORE_ARTIFACT = resolve(
  * Deploy the real unified PlucoStorefront when a sibling pluco-core build
  * exists; otherwise fall back to the renamed mock fixture (standalone CI).
  * Constructor: (name, symbol, owner, voucherSigner, treasury, feeBps,
- * royaltyBps, maxSupply, maxRangeSize). The test account is owner, signer
- * and treasury, matching the mock's defaults (250 / 750 bps).
+ * royaltyBps, maxSupply, maxRangeSize). Owner/creator, voucher signer and
+ * treasury are distinct accounts so the 2.5% fee split is observable;
+ * the mock fixture takes the identical constructor.
  */
-function deployment(account: Address): { abi: any; bytecode: Hex; args: unknown[]; real: boolean } {
+function deployment(owner: Address, signer: Address, treasury: Address): { abi: any; bytecode: Hex; args: unknown[]; real: boolean } {
+  const args = ["Pluco Storefront", "PLUCO", owner, signer, treasury, 250, 750, 10n, 5n];
   if (existsSync(CORE_ARTIFACT)) {
     const artifact = JSON.parse(readFileSync(CORE_ARTIFACT, "utf8"));
-    return {
-      abi: artifact.abi,
-      bytecode: artifact.bytecode.object as Hex,
-      args: ["Pluco Storefront", "PLUCO", account, account, account, 250, 750, 10n, 5n],
-      real: true,
-    };
+    return { abi: artifact.abi, bytecode: artifact.bytecode.object as Hex, args, real: true };
   }
   const { abi, bytecode } = compileFixture();
-  return { abi, bytecode, args: [], real: false };
+  return { abi, bytecode, args, real: false };
 }
 
 describe("PLUCO Storefront SDK against local anvil", () => {
   const account = privateKeyToAccount(ANVIL_PK);
+  const signerAccount = privateKeyToAccount(SIGNER_PK);
+  const treasuryAccount = privateKeyToAccount(TREASURY_PK);
   const publicClient = createPublicClient({ chain: anvil, transport: http(RPC_URL) });
   const walletClient = createWalletClient({ chain: anvil, account, transport: http(RPC_URL) });
+  const signerWallet = createWalletClient({ chain: anvil, account: signerAccount, transport: http(RPC_URL) });
   let storefrontAddress: Address;
   let storefront: ReturnType<typeof createStorefront>;
+  let signerStorefront: ReturnType<typeof createStorefront>;
   let chainId: number;
 
   beforeAll(async () => {
@@ -84,12 +88,13 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     if (chainId !== 31337) {
       throw new Error(`Expected local anvil chain id 31337, got ${chainId}. Start anvil on ${RPC_URL}.`);
     }
-    const { abi, bytecode, args } = deployment(account.address);
+    const { abi, bytecode, args } = deployment(account.address, signerAccount.address, treasuryAccount.address);
     const deployHash = await walletClient.deployContract({ abi, bytecode, args } as never);
     const receipt = await publicClient.waitForTransactionReceipt({ hash: deployHash });
     if (!receipt.contractAddress) throw new Error("deploy failed");
     storefrontAddress = receipt.contractAddress;
     storefront = createStorefront(publicClient, walletClient, storefrontAddress);
+    signerStorefront = createStorefront(publicClient, signerWallet, storefrontAddress);
   });
 
   it("computes the same voucher hash as the contract", async () => {
@@ -119,7 +124,7 @@ describe("PLUCO Storefront SDK against local anvil", () => {
       nonce: 1n,
       buyer: "0x0000000000000000000000000000000000000000" as Address,
     };
-    const signature = await storefront.signVoucher(voucher);
+    const signature = await signerStorefront.signVoucher(voucher);
     const reserved = await storefront.reserve(voucher, signature, { simulate: true, waitForReceipt: true });
     expect(reserved.hash).toMatch(/^0x[0-9a-f]{64}$/);
     expect(reserved.receipt?.status).toBe("success");
@@ -158,10 +163,45 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     // "used" on the mock, so either way it throws and sends nothing.
     await expect(storefront.reserve(voucher, signature, { simulate: true })).rejects.toThrow();
 
-    // Credits from the mint (fee + proceeds, same account) withdraw cleanly.
-    expect(await storefront.getCredits(account.address)).toBe(parseEther("0.1"));
+    // Config reads match deployment (250 bps = 2.5% fee, 750 bps royalty).
+    expect(await storefront.getFeeBps()).toBe(250);
+    expect(await storefront.getRoyaltyBps()).toBe(750);
+    expect(await storefront.getTreasury()).toBe(treasuryAccount.address);
+    expect(await storefront.getVoucherSigner()).toBe(signerAccount.address);
+    expect(await storefront.getOwner()).toBe(account.address);
+    expect(await storefront.getName()).toBe("Pluco Storefront");
+    expect(await storefront.getSymbol()).toBe("PLUCO");
+    expect(await storefront.getMaxSupply()).toBe(10n);
+    expect(await storefront.getMaxRangeSize()).toBe(5n);
+    expect(await storefront.getRangeCount()).toBe(1n);
+    expect(await storefront.getTotalSupply()).toBe(1n);
+    expect(await storefront.isMinted(1n)).toBe(true);
+    expect(await storefront.isMinted(2n)).toBe(false);
+    expect(await storefront.getTokenURI(1n)).toBe("ipfs://piece-1");
+    expect(await storefront.getTokenRange(1n)).toBe(1n);
+
+    // The mint split exactly 2.5% to treasury, the rest to the creator,
+    // matching the SDK's pure quote helpers.
+    const split = splitPrice(parseEther("0.1"), await storefront.getFeeBps());
+    expect(split.fee).toBe(quoteFee(parseEther("0.1")));
+    expect(await storefront.getCredits(treasuryAccount.address)).toBe(parseEther("0.0025"));
+    expect(await storefront.getCredits(treasuryAccount.address)).toBe(split.fee);
+    expect(await storefront.getCredits(account.address)).toBe(parseEther("0.0975"));
+    expect(await storefront.getCredits(account.address)).toBe(split.proceeds);
+
     const withdrawn = await storefront.withdraw({ simulate: true, waitForReceipt: true });
     expect(withdrawn.receipt?.status).toBe("success");
     expect(await storefront.getCredits(account.address)).toBe(0n);
+
+    // A second withdraw reverts; it must never resolve like a success
+    // (viem's gas estimation usually surfaces it before sending; the
+    // reverted-receipt path itself is unit-tested with fake clients).
+    await expect(storefront.withdraw({ waitForReceipt: true })).rejects.toThrow();
+
+    // A voucher signed by the wrong account is refused (simulate surfaces it
+    // before any transaction is sent).
+    const wrongVoucher = { ...voucher, rangeStart: 6n, rangeEnd: 7n, nonce: 3n };
+    const wrongSignature = await storefront.signVoucher(wrongVoucher);
+    await expect(storefront.reserve(wrongVoucher, wrongSignature, { simulate: true })).rejects.toThrow();
   });
 });

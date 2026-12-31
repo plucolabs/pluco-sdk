@@ -1,10 +1,16 @@
 import type { Address, Hash, Hex, TransactionReceipt } from "viem";
 
+/**
+ * Voucher fields as accepted by the SDK. Numeric fields may be `bigint`
+ * (required above 2^53 — token ids and wei amounts routinely are) or a safe
+ * integer `number`; floats, unsafe numbers and strings are rejected.
+ * `buyer: zeroAddress` leaves the range open to any buyer.
+ */
 export interface Voucher {
   creator: Address;
-  rangeStart: bigint;
-  rangeEnd: bigint;
-  price: bigint;
+  rangeStart: bigint | number;
+  rangeEnd: bigint | number;
+  price: bigint | number;
   expiresAt: bigint | number;
   nonce: bigint | number;
   buyer: Address;
@@ -42,10 +48,11 @@ export interface ReserveArgs {
 }
 
 export interface MintOnPurchaseArgs {
-  rangeId: bigint;
-  tokenId: bigint;
+  rangeId: bigint | number;
+  tokenId: bigint | number;
   tokenURI: string;
-  value: bigint;
+  /** Exact range price in wei; must equal the reserved range's price. */
+  value: bigint | number;
 }
 
 /** Options accepted by every storefront write. */
@@ -70,6 +77,10 @@ export interface WriteOptions {
 
 export interface TxResult {
   hash: Hash;
-  /** Present only when `waitForReceipt` (or `confirmations`) was requested. */
+  /**
+   * Present only when `waitForReceipt` (or `confirmations`) was requested.
+   * A reverted receipt is never returned: the write throws
+   * `TransactionRevertedError` instead.
+   */
   receipt?: TransactionReceipt;
 }

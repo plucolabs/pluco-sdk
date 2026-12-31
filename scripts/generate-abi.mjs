@@ -9,15 +9,21 @@
  * checkout ../pluco-core/out/PlucoStorefront.sol/PlucoStorefront.json
  * (produce it with `forge build` in pluco-core). With --check nothing is
  * written and the exit code is 1 when the committed ABI has drifted.
+ * Exit code 2 means the artifact is missing or is not PlucoStorefront.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
+const unknown = args.filter((a) => a.startsWith("-") && a !== "--check");
+const positional = args.filter((a) => !a.startsWith("-"));
+if (unknown.length > 0 || positional.length > 1) {
+  console.error("Usage: node scripts/generate-abi.mjs [--check] [artifactPath]");
+  process.exit(2);
+}
 const check = args.includes("--check");
-const positional = args.filter((a) => a !== "--check");
 const artifactPath = resolve(
   root,
   positional[0] ??
@@ -33,9 +39,39 @@ if (!existsSync(artifactPath)) {
   process.exit(2);
 }
 
-const artifact = JSON.parse(readFileSync(artifactPath, "utf8"));
+let artifact;
+try {
+  artifact = JSON.parse(readFileSync(artifactPath, "utf8"));
+} catch (error) {
+  console.error(`artifact is not valid JSON: ${artifactPath} (${error.message})`);
+  process.exit(2);
+}
 if (!Array.isArray(artifact.abi) || artifact.abi.length === 0) {
   console.error(`artifact has no abi array: ${artifactPath}`);
+  process.exit(2);
+}
+
+// Refuse to overwrite the storefront ABI with some other contract's artifact
+// (e.g. PlucoMarketplace): the storefront surface and the voucher tuple
+// shape must both be present.
+const functionNames = new Set(
+  artifact.abi.filter((e) => e.type === "function").map((e) => e.name),
+);
+for (const required of ["reserve", "mintOnPurchase", "invalidateVouchers", "withdraw", "hashVoucher", "royaltyInfo"]) {
+  if (!functionNames.has(required)) {
+    console.error(`artifact is not PlucoStorefront: missing function ${required} (${artifactPath})`);
+    process.exit(2);
+  }
+}
+const reserve = artifact.abi.find((e) => e.type === "function" && e.name === "reserve");
+const voucherComponents = reserve?.inputs?.[0]?.components?.map((c) => `${c.type} ${c.name}`).join(",");
+const expectedVoucher =
+  "address creator,uint256 rangeStart,uint256 rangeEnd,uint256 price,uint64 expiresAt,uint256 nonce,address buyer";
+if (voucherComponents !== expectedVoucher) {
+  console.error(
+    `artifact voucher tuple drifted: got (${voucherComponents}), expected (${expectedVoucher}). ` +
+      "Update the SDK voucher types/hash before regenerating.",
+  );
   process.exit(2);
 }
 
@@ -54,6 +90,8 @@ if (check) {
   }
   console.log("src/abi.generated.ts matches the pluco-core artifact.");
 } else {
-  writeFileSync(outPath, generated);
+  const tmpPath = `${outPath}.tmp`;
+  writeFileSync(tmpPath, generated);
+  renameSync(tmpPath, outPath);
   console.log(`wrote src/abi.generated.ts (${artifact.abi.length} ABI entries) from ${artifactPath}`);
 }

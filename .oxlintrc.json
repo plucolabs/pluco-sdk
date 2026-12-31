@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "ignorePatterns": [
+    "src/abi.generated.ts"
+  ],
+  "rules": {
+    "no-explicit-any": "off",
+    "no-control-regex": "off"
+  }
+}

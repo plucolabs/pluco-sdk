@@ -12,6 +12,7 @@ import {
   type Chain,
   type Transport,
 } from "viem";
+import { PlucoSdkError } from "./errors.js";
 import type { NormalizedVoucher, Voucher } from "./types.js";
 
 /** EIP-712 domain name of the PlucoStorefront contract (pluco-core PlucoVoucherLib.DOMAIN_NAME). */
@@ -37,6 +38,9 @@ const VOUCHER_TYPES = {
 } as const;
 
 const UINT64_MAX = 2n ** 64n - 1n;
+// pluco-core caps maxSupply at uint128 max and reserve reverts RangeExceedsCap
+// above it, so a range ending higher can never be reserved on any deployment.
+const UINT128_MAX = 2n ** 128n - 1n;
 const UINT256_MAX = 2n ** 256n - 1n;
 
 /**
@@ -47,12 +51,15 @@ const UINT256_MAX = 2n ** 256n - 1n;
 function toBigIntField(value: unknown, field: string): bigint {
   if (typeof value === "bigint") return value;
   if (typeof value === "number" && Number.isSafeInteger(value)) return BigInt(value);
-  throw new Error(`Invalid voucher ${field}: expected a bigint or safe integer`);
+  throw new PlucoSdkError(`Invalid voucher ${field}: expected a bigint or safe integer`);
 }
 
+// Strict isAddress: a mixed-case address must carry a valid EIP-55 checksum,
+// so a mistyped checksummed address is rejected instead of silently normalised
+// to a different address. All-lowercase/all-uppercase addresses are accepted.
 function assertAddressField(value: unknown, field: string): Address {
-  if (typeof value !== "string" || !isAddress(value, { strict: false })) {
-    throw new Error(`Invalid voucher ${field} address`);
+  if (typeof value !== "string" || !isAddress(value)) {
+    throw new PlucoSdkError(`Invalid voucher ${field} address`);
   }
   return getAddress(value);
 }
@@ -65,11 +72,11 @@ function assertAddressField(value: unknown, field: string): Address {
  * reverts `ZeroAddress` for it on reserve.
  */
 export function normalizeVoucher(voucher: Voucher): NormalizedVoucher {
-  if (!voucher || typeof voucher !== "object") throw new Error("Invalid voucher: expected an object");
+  if (!voucher || typeof voucher !== "object") throw new PlucoSdkError("Invalid voucher: expected an object");
 
   const creator = assertAddressField(voucher.creator, "creator");
   const buyer = assertAddressField(voucher.buyer, "buyer");
-  if (creator === zeroAddress) throw new Error("Invalid voucher creator address: must not be the zero address");
+  if (creator === zeroAddress) throw new PlucoSdkError("Invalid voucher creator address: must not be the zero address");
 
   const rangeStart = toBigIntField(voucher.rangeStart, "rangeStart");
   const rangeEnd = toBigIntField(voucher.rangeEnd, "rangeEnd");
@@ -77,14 +84,14 @@ export function normalizeVoucher(voucher: Voucher): NormalizedVoucher {
   const expiresAt = toBigIntField(voucher.expiresAt, "expiresAt");
   const nonce = toBigIntField(voucher.nonce, "nonce");
 
-  if (rangeStart <= 0n) throw new Error("Voucher rangeStart must be greater than zero");
-  if (rangeEnd < rangeStart) throw new Error("Voucher rangeEnd must be greater than or equal to rangeStart");
-  if (rangeEnd > UINT256_MAX) throw new Error("Voucher rangeEnd is out of uint256 range");
-  if (price <= 0n) throw new Error("Voucher price must be greater than zero");
-  if (price > UINT256_MAX) throw new Error("Voucher price is out of uint256 range");
-  if (expiresAt <= 0n || expiresAt > UINT64_MAX) throw new Error("Voucher expiresAt is out of uint64 range");
-  if (nonce < 0n) throw new Error("Voucher nonce must not be negative");
-  if (nonce > UINT256_MAX) throw new Error("Voucher nonce is out of uint256 range");
+  if (rangeStart <= 0n) throw new PlucoSdkError("Voucher rangeStart must be greater than zero");
+  if (rangeEnd < rangeStart) throw new PlucoSdkError("Voucher rangeEnd must be greater than or equal to rangeStart");
+  if (rangeEnd > UINT128_MAX) throw new PlucoSdkError("Voucher rangeEnd exceeds the storefront maxSupply cap (uint128 max)");
+  if (price <= 0n) throw new PlucoSdkError("Voucher price must be greater than zero");
+  if (price > UINT256_MAX) throw new PlucoSdkError("Voucher price is out of uint256 range");
+  if (expiresAt <= 0n || expiresAt > UINT64_MAX) throw new PlucoSdkError("Voucher expiresAt is out of uint64 range");
+  if (nonce < 0n) throw new PlucoSdkError("Voucher nonce must not be negative");
+  if (nonce > UINT256_MAX) throw new PlucoSdkError("Voucher nonce is out of uint256 range");
 
   return { creator, rangeStart, rangeEnd, price, expiresAt, nonce, buyer };
 }
@@ -120,10 +127,13 @@ export function hashVoucher(voucher: Voucher): Hex {
 /** EIP-712 domain for the PlucoStorefront contract at `verifyingContract` on `chainId`. */
 export function voucherDomain(chainId: number, verifyingContract: Address) {
   if (!Number.isSafeInteger(chainId) || chainId <= 0) {
-    throw new Error("Invalid chainId: expected a positive integer");
+    throw new PlucoSdkError("Invalid chainId: expected a positive integer");
   }
-  if (typeof verifyingContract !== "string" || !isAddress(verifyingContract, { strict: false })) {
-    throw new Error("Invalid verifyingContract address");
+  if (typeof verifyingContract !== "string" || !isAddress(verifyingContract)) {
+    throw new PlucoSdkError("Invalid verifyingContract address");
+  }
+  if (getAddress(verifyingContract) === zeroAddress) {
+    throw new PlucoSdkError("Invalid verifyingContract address: must not be the zero address");
   }
   return {
     name: STOREFRONT_NAME,
@@ -144,12 +154,27 @@ export function voucherTypedData(voucher: Voucher, chainId: number, verifyingCon
   } as const;
 }
 
-/** Sign a voucher with the wallet client as EIP-712 typed data. */
-export async function signVoucher(
-  walletClient: WalletClient<Transport, Chain | undefined, Account>,
+/**
+ * Sign a voucher with the wallet client as EIP-712 typed data. The signature
+ * only verifies on `chainId`, so a wallet client bound to a different chain
+ * is rejected instead of producing a signature the contract will refuse.
+ */
+export async function signVoucher<TChain extends Chain | undefined = Chain | undefined>(
+  walletClient: WalletClient<Transport, TChain, Account>,
   voucher: Voucher,
   chainId: number,
   verifyingContract: Address,
 ): Promise<Hex> {
-  return walletClient.signTypedData(voucherTypedData(voucher, chainId, verifyingContract));
+  if (!walletClient || typeof walletClient.signTypedData !== "function" || !walletClient.account) {
+    throw new PlucoSdkError("Invalid walletClient: expected a viem WalletClient with an account");
+  }
+  const typedData = voucherTypedData(voucher, chainId, verifyingContract);
+  if (walletClient.chain && walletClient.chain.id !== chainId) {
+    throw new PlucoSdkError(
+      `Wallet client is on chain ${walletClient.chain.id} but the voucher domain is chain ${chainId}; ` +
+        "the signature would not verify on the storefront",
+      "CHAIN_MISMATCH",
+    );
+  }
+  return (walletClient as unknown as WalletClient<Transport, Chain | undefined, Account>).signTypedData(typedData);
 }

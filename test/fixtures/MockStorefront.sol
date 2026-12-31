@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.9.0;
 
-/// @notice Standalone fallback mirroring PlucoStorefront's voucher/domain
-/// behaviour for SDK CI without a pluco-core checkout. When the core
-/// artifact exists the suite deploys the real PlucoStorefront instead.
+/// @notice Standalone fallback mirroring PlucoStorefront's voucher/domain,
+/// signature, expiry, buyer and fee-split behaviour for SDK CI without a
+/// pluco-core checkout. When the core artifact exists the suite deploys the
+/// real PlucoStorefront instead. Constructor signature matches the real one
+/// so the test deploys both the same way.
 contract MockStorefront {
     struct Voucher {
         address creator;
@@ -31,14 +33,17 @@ contract MockStorefront {
     bytes32 internal constant EIP712_DOMAIN_TYPEHASH =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
 
+    string public name;
+    string public symbol;
     address public owner;
+    address public voucherSigner;
     address public treasury;
-    uint96 public feeBps = 250;
-    uint96 public royaltyBps = 750;
+    uint96 public feeBps;
+    uint96 public royaltyBps;
     uint256 public rangeCount;
     uint256 public totalSupply;
-    uint256 public maxSupply = 10;
-    uint256 public maxRangeSize = 5;
+    uint256 public maxSupply;
+    uint256 public maxRangeSize;
 
     mapping(uint256 => Range) public ranges;
     mapping(bytes32 => uint256) public voucherRange;
@@ -77,9 +82,26 @@ contract MockStorefront {
     event RoyaltySet(uint96 royaltyBps);
     event Withdrawn(address indexed account, uint256 amount);
 
-    constructor() {
-        owner = msg.sender;
-        treasury = msg.sender;
+    constructor(
+        string memory name_,
+        string memory symbol_,
+        address owner_,
+        address voucherSigner_,
+        address treasury_,
+        uint96 feeBps_,
+        uint96 royaltyBps_,
+        uint256 maxSupply_,
+        uint256 maxRangeSize_
+    ) {
+        name = name_;
+        symbol = symbol_;
+        owner = owner_;
+        voucherSigner = voucherSigner_;
+        treasury = treasury_;
+        feeBps = feeBps_;
+        royaltyBps = royaltyBps_;
+        maxSupply = maxSupply_;
+        maxRangeSize = maxRangeSize_;
     }
 
     function hashVoucher(Voucher calldata voucher) public pure returns (bytes32) {
@@ -109,10 +131,21 @@ contract MockStorefront {
         );
     }
 
-    function reserve(Voucher calldata voucher, bytes calldata) external returns (uint256 rangeId) {
+    function reserve(Voucher calldata voucher, bytes calldata signature) external returns (uint256 rangeId) {
         bytes32 voucherHash = hashVoucher(voucher);
+        require(block.timestamp <= voucher.expiresAt, "expired");
+        require(!invalidatedVouchers[voucherHash], "invalidated");
         require(!usedVouchers[voucherHash], "used");
         require(!usedNonces[voucher.nonce], "nonce");
+        require(_recover(voucherHash, signature) == voucherSigner, "signer");
+        require(voucher.creator != address(0), "creator");
+        require(voucher.price > 0, "price");
+        require(voucher.rangeStart > 0 && voucher.rangeEnd >= voucher.rangeStart, "range");
+        require(voucher.rangeEnd <= maxSupply, "cap");
+        require(voucher.rangeEnd - voucher.rangeStart + 1 <= maxRangeSize, "range size");
+        for (uint256 id = voucher.rangeStart; id <= voucher.rangeEnd; ++id) {
+            require(tokenRange[id] == 0, "overlap");
+        }
         rangeId = ++rangeCount;
         ranges[rangeId] = Range({
             voucherHash: voucherHash,
@@ -136,6 +169,8 @@ contract MockStorefront {
         Range storage range = ranges[rangeId];
         require(range.voucherHash != bytes32(0), "no range");
         require(!invalidatedVouchers[range.voucherHash], "invalidated");
+        require(block.timestamp <= range.expiresAt, "expired");
+        require(range.buyer == address(0) || msg.sender == range.buyer, "buyer");
         require(tokenId >= range.start && tokenId <= range.end, "range");
         require(!mintedToken[tokenId], "minted");
         require(msg.value == range.price, "value");
@@ -168,15 +203,32 @@ contract MockStorefront {
     }
 
     function royaltyInfo(uint256 tokenId, uint256 salePrice) external view returns (address receiver, uint256 royaltyAmount) {
-        receiver = tokenCreator[tokenId] == address(0) ? owner : tokenCreator[tokenId];
+        receiver = tokenCreator[tokenId];
+        if (receiver == address(0) && tokenRange[tokenId] != 0) receiver = ranges[tokenRange[tokenId]].creator;
+        if (receiver == address(0)) receiver = owner;
         royaltyAmount = (salePrice * royaltyBps) / 10_000;
+    }
+
+    function _recover(bytes32 voucherHash, bytes calldata signature) internal view returns (address) {
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", this.domainSeparator(), voucherHash));
+        if (signature.length == 65) {
+            bytes32 r = bytes32(signature[0:32]);
+            bytes32 s_ = bytes32(signature[32:64]);
+            uint8 v = uint8(signature[64]);
+            return ecrecover(digest, v, r, s_);
+        }
+        if (signature.length == 64) {
+            bytes32 r = bytes32(signature[0:32]);
+            bytes32 vs = bytes32(signature[32:64]);
+            uint8 v = uint8(uint256(vs) >> 255) + 27;
+            bytes32 s_ = bytes32(uint256(vs) & ((uint256(1) << 255) - 1));
+            return ecrecover(digest, v, r, s_);
+        }
+        return address(0);
     }
 
     function tokenURI(uint256 tokenId) external view returns (string memory) {
         return _tokenURIs[tokenId];
     }
 
-    function usedNonce(uint256 nonce) external view returns (bool) {
-        return usedNonces[nonce];
-    }
 }

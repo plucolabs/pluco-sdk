@@ -23,6 +23,15 @@ const EXPECTED_EXPORTS = [
   "voucherTypedData",
   "signVoucher",
   "createStorefront",
+  "PlucoSdkError",
+  "TransactionRevertedError",
+  "BPS_DENOMINATOR",
+  "DEFAULT_FEE_BPS",
+  "MAX_FEE_BPS",
+  "MAX_ROYALTY_BPS",
+  "quoteFee",
+  "splitPrice",
+  "quoteRoyalty",
 ];
 
 const voucher = {
@@ -37,7 +46,7 @@ const voucher = {
 
 describe("built package", () => {
   it("emits ESM, CJS and type declarations", () => {
-    for (const file of ["dist/index.js", "dist/index.cjs", "dist/index.d.ts"]) {
+    for (const file of ["dist/index.js", "dist/index.cjs", "dist/index.d.ts", "dist/index.d.cts", "dist/fees.d.cts", "dist/storefront.d.cts"]) {
       expect(existsSync(resolve(root, file)), `${file} is missing; run npm run build first`).toBe(true);
     }
   });
@@ -59,5 +68,19 @@ describe("built package", () => {
     }
     expect(mod.STOREFRONT_NAME).toBe("PLUCOStorefront");
     expect(mod.STOREFRONT_VERSION).toBe("1");
+  });
+});
+
+describe("package.json exports map", () => {
+  it("routes ESM and CJS consumers to matching types", () => {
+    const pkg = JSON.parse(
+      // eslint-disable-next-line no-sync
+      require("node:fs").readFileSync(resolve(root, "package.json"), "utf8"),
+    );
+    expect(pkg.exports["."].import).toEqual({ types: "./dist/index.d.ts", default: "./dist/index.js" });
+    expect(pkg.exports["."].require).toEqual({ types: "./dist/index.d.cts", default: "./dist/index.cjs" });
+    expect(pkg.sideEffects).toBe(false);
+    expect(pkg.peerDependencies.viem).toBeTruthy();
+    expect(pkg.dependencies).toBeUndefined();
   });
 });

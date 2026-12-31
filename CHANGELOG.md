@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Adversarial comb against pluco-core. Validation hardening (breaking for inputs that could only revert or burn funds on-chain): zero storefront/verifying-contract addresses rejected, mixed-case addresses must carry a valid EIP-55 checksum, ids/amounts above uint256 rejected, voucher ranges above the uint128 `maxSupply` cap rejected, signatures fully shape-checked (`v` 27/28, `r`/`s` in range, malleable high-`s` rejected), zero `rangeId`/`tokenId`/`value` and whitespace/control-character token URIs rejected, zero/duplicate invalidation hashes rejected, typo'd `WriteOptions` keys rejected, public/wallet chain mismatch rejected at construction and on signing.
+- A write that waits for its receipt and reverts now throws `TransactionRevertedError` (hash + receipt attached) instead of resolving like a success. All client-side validation throws `PlucoSdkError` with a stable `code`.
+- Fee math: `quoteFee` / `splitPrice` / `quoteRoyalty` with `DEFAULT_FEE_BPS` (250 = 2.5% deployment default), `MAX_FEE_BPS`, `MAX_ROYALTY_BPS`, truncating exactly like the contract.
+- Client reads completed for the storefront config surface: `getFeeBps`, `getRoyaltyBps`, `getTreasury`, `getVoucherSigner`, `getOwner`, `getTotalSupply`, `getRangeCount`, `getMaxSupply`, `getMaxRangeSize`, `isMinted`, `getTokenURI`, `getName`, `getSymbol`. `createStorefront`/`signVoucher` now accept chain-typed viem clients (the README example previously did not typecheck).
+- Packaging: CJS consumers get matching `index.d.cts` types via a nested exports map. CI installs with `npm ci`, lints (oxlint), tests on the minimum supported Node (22.18), never cancels main runs, and fails hard if anvil does not start. Coverage thresholds enforced (100% lines/functions at release). Tests typechecked under strict + `noUncheckedIndexedAccess` + `exactOptionalPropertyTypes`; the anvil suite uses distinct owner/signer/treasury accounts and asserts the exact 2.5% split, and the mock fixture now verifies signatures/expiry/buyer like the real contract. `generate-abi` refuses non-storefront artifacts and voucher-tuple drift.
+
 ## 0.2.0
 
 - Aligned to the unified pluco-core `PlucoStorefront`: EIP-712 domain renamed to `PLUCOStorefront` version `1` (signatures for the old domain no longer verify — breaking).
