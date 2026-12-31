@@ -81,6 +81,7 @@ contract MockStorefront {
     event FeeSet(uint96 feeBps);
     event RoyaltySet(uint96 royaltyBps);
     event Withdrawn(address indexed account, uint256 amount);
+    event WithdrawnTo(address indexed account, address indexed recipient, uint256 amount);
 
     constructor(
         string memory name_,
@@ -174,6 +175,7 @@ contract MockStorefront {
         require(tokenId >= range.start && tokenId <= range.end, "range");
         require(!mintedToken[tokenId], "minted");
         require(msg.value == range.price, "value");
+        require(bytes(tokenURI_).length > 0, "empty uri");
         mintedToken[tokenId] = true;
         tokenCreator[tokenId] = range.creator;
         _tokenURIs[tokenId] = tokenURI_;
@@ -194,12 +196,22 @@ contract MockStorefront {
     }
 
     function withdraw() external {
-        uint256 amount = credits[msg.sender];
+        uint256 amount = _withdrawCredits(payable(msg.sender));
+        emit Withdrawn(msg.sender, amount);
+    }
+
+    function withdrawTo(address payable recipient) external {
+        require(recipient != address(0), "zero recipient");
+        uint256 amount = _withdrawCredits(recipient);
+        emit WithdrawnTo(msg.sender, recipient, amount);
+    }
+
+    function _withdrawCredits(address payable recipient) internal returns (uint256 amount) {
+        amount = credits[msg.sender];
         require(amount > 0, "empty");
         credits[msg.sender] = 0;
-        (bool ok, ) = payable(msg.sender).call{value: amount}("");
+        (bool ok, ) = recipient.call{value: amount}("");
         require(ok, "transfer");
-        emit Withdrawn(msg.sender, amount);
     }
 
     function royaltyInfo(uint256 tokenId, uint256 salePrice) external view returns (address receiver, uint256 royaltyAmount) {

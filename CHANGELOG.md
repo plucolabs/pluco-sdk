@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Aligned to pluco-core b46ac3e (adversarial comb): regenerated `src/abi.generated.ts` from the rebuilt core artifact (`withdrawTo` / `WithdrawnTo` / `EmptyTokenURI` in, ECDSA errors out — core now verifies voucher signatures via SignatureChecker). New `withdrawTo(recipient, options)` write (zero recipient rejected client-side). Signature validation now passes longer-than-65-byte ERC-1271 contract-wallet signatures through (the signer contract decides on-chain) while keeping full ECDSA shape checks for 64/65-byte EOA signatures. Mock fixture mirrors `withdrawTo`/`WithdrawnTo` and the empty-token-URI revert.
+
 ## 0.3.0
 
 - Adversarial comb against pluco-core. Validation hardening (breaking for inputs that could only revert or burn funds on-chain): zero storefront/verifying-contract addresses rejected, mixed-case addresses must carry a valid EIP-55 checksum, ids/amounts above uint256 rejected, voucher ranges above the uint128 `maxSupply` cap rejected, signatures fully shape-checked (`v` 27/28, `r`/`s` in range, malleable high-`s` rejected), zero `rangeId`/`tokenId`/`value` and whitespace/control-character token URIs rejected, zero/duplicate invalidation hashes rejected, typo'd `WriteOptions` keys rejected, public/wallet chain mismatch rejected at construction and on signing.

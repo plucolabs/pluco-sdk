@@ -85,6 +85,13 @@ export interface StorefrontClient {
   invalidateVouchers(voucherHashes: Hex[], options?: WriteOptions): Promise<TxResult>;
   /** Send a `withdraw` transaction for the connected account's credits. */
   withdraw(options?: WriteOptions): Promise<TxResult>;
+  /**
+   * Send a `withdrawTo` transaction: the connected account's credits go to
+   * `recipient` instead, so a credit holder that cannot receive ETH is not
+   * stuck. Only the caller's own credits move; the zero address is rejected
+   * client-side (the contract reverts `ZeroAddress`).
+   */
+  withdrawTo(recipient: Address, options?: WriteOptions): Promise<TxResult>;
 }
 
 function assertAddress(value: string, name: string): Address {
@@ -102,16 +109,21 @@ function assertBytes32(value: string, name: string): Hex {
 const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 
 /**
- * A voucher signature the contract's ECDSA.recover can accept: 65-byte
- * (r, s, v) or 64-byte EIP-2098 compact (r, vs), with r and s in range and
- * s in the lower half of the curve order (OpenZeppelin ECDSA rejects
- * malleable high-s signatures and any v other than 27/28). Anything else
- * can only revert on-chain, so reject it before encoding or sending.
+ * A voucher signature the contract can accept. The voucher signer may be an
+ * EOA or an ERC-1271 contract wallet (core uses SignatureChecker): EOA
+ * signatures are 65-byte (r, s, v) or 64-byte EIP-2098 compact (r, vs),
+ * with r and s in range and s in the lower half of the curve order
+ * (OpenZeppelin ECDSA rejects malleable high-s signatures and any v other
+ * than 27/28), so those shapes are fully checked here. Longer signatures
+ * can only be ERC-1271 contract-wallet signatures, whose validity the
+ * signer contract itself decides on-chain; they pass through unchecked
+ * beyond being well-formed hex. Shorter than 64 bytes can be neither.
  */
 function assertSignature(value: string): Hex {
-  if (typeof value !== "string" || !isHex(value, { strict: true }) || (value.length !== 130 && value.length !== 132)) {
-    throw new PlucoSdkError("Invalid signature: expected a 64- or 65-byte hex signature");
+  if (typeof value !== "string" || !isHex(value, { strict: true }) || value.length < 130 || value.length % 2 !== 0) {
+    throw new PlucoSdkError("Invalid signature: expected a 64- or 65-byte ECDSA signature or a longer ERC-1271 signature");
   }
+  if (value.length > 132) return value;
   const r = BigInt(`0x${value.slice(2, 66)}`);
   let s: bigint;
   if (value.length === 132) {
@@ -221,7 +233,7 @@ export function createStorefront<
   const wallet = walletClient as unknown as WalletClient<Transport, Chain | undefined, Account>;
 
   async function write(
-    functionName: "reserve" | "mintOnPurchase" | "invalidateVouchers" | "withdraw",
+    functionName: "reserve" | "mintOnPurchase" | "invalidateVouchers" | "withdraw" | "withdrawTo",
     args: readonly unknown[],
     value: bigint | undefined,
     options?: WriteOptions,
@@ -553,6 +565,14 @@ export function createStorefront<
 
     async withdraw(options?: WriteOptions): Promise<TxResult> {
       return write("withdraw", [], undefined, options);
+    },
+
+    async withdrawTo(recipient: Address, options?: WriteOptions): Promise<TxResult> {
+      const to = assertAddress(recipient, "recipient");
+      if (to === zeroAddress) {
+        throw new PlucoSdkError("Invalid recipient address: must not be the zero address");
+      }
+      return write("withdrawTo", [to], undefined, options);
     },
   };
 

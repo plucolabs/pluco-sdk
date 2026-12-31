@@ -209,7 +209,7 @@ describe("adversarial comb regressions", () => {
     ).toThrow(/tokenId/);
   });
 
-  it("rejects signatures ECDSA.recover would revert on", () => {
+  it("rejects signatures ECDSA recovery would revert on, but passes ERC-1271 lengths through", () => {
     const r = "11".repeat(32);
     const lowS = "11".repeat(32);
     expect(() => storefront.prepareReserve(valid, `0x${r}${lowS}1b`)).not.toThrow();
@@ -226,6 +226,18 @@ describe("adversarial comb regressions", () => {
     // compact EIP-2098 with high-s bits set beyond parity
     expect(() => storefront.prepareReserve(valid, `0x${r}${"ff".repeat(32)}`)).toThrow(/s out of range/);
     expect(() => storefront.prepareReserve(valid, `0x${r}${lowS}`)).not.toThrow();
+    // Longer than 65 bytes can only be an ERC-1271 contract-wallet signature
+    // (core verifies via SignatureChecker); the signer contract decides.
+    expect(() => storefront.prepareReserve(valid, `0x${"ab".repeat(96)}`)).not.toThrow();
+    // Shorter than 64 bytes is neither ECDSA nor a plausible ERC-1271 blob.
+    expect(() => storefront.prepareReserve(valid, `0x${"ab".repeat(63)}`)).toThrow(/signature/);
+  });
+
+  it("rejects a zero or malformed withdrawTo recipient before any RPC", async () => {
+    const zero = "0x0000000000000000000000000000000000000000" as Address;
+    await expect(storefront.withdrawTo(zero)).rejects.toThrow(/recipient address: must not be the zero address/);
+    await expect(storefront.withdrawTo("0xbad" as Address)).rejects.toThrow(/recipient address/);
+    await expect(storefront.withdrawTo(account.address, { confirmations: 0 })).rejects.toThrow(/confirmations/);
   });
 
   it("rejects mint args that can only revert and URIs with whitespace", () => {

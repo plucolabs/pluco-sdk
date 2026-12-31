@@ -78,9 +78,11 @@ describe("PLUCO Storefront SDK against local anvil", () => {
   const publicClient = createPublicClient({ chain: anvil, transport: http(RPC_URL) });
   const walletClient = createWalletClient({ chain: anvil, account, transport: http(RPC_URL) });
   const signerWallet = createWalletClient({ chain: anvil, account: signerAccount, transport: http(RPC_URL) });
+  const treasuryWallet = createWalletClient({ chain: anvil, account: treasuryAccount, transport: http(RPC_URL) });
   let storefrontAddress: Address;
   let storefront: ReturnType<typeof createStorefront>;
   let signerStorefront: ReturnType<typeof createStorefront>;
+  let treasuryStorefront: ReturnType<typeof createStorefront>;
   let chainId: number;
 
   beforeAll(async () => {
@@ -95,6 +97,7 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     storefrontAddress = receipt.contractAddress;
     storefront = createStorefront(publicClient, walletClient, storefrontAddress);
     signerStorefront = createStorefront(publicClient, signerWallet, storefrontAddress);
+    treasuryStorefront = createStorefront(publicClient, treasuryWallet, storefrontAddress);
   });
 
   it("computes the same voucher hash as the contract", async () => {
@@ -192,6 +195,19 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     const withdrawn = await storefront.withdraw({ simulate: true, waitForReceipt: true });
     expect(withdrawn.receipt?.status).toBe("success");
     expect(await storefront.getCredits(account.address)).toBe(0n);
+
+    // withdrawTo: the treasury sends its fee credits to the signer instead
+    // of itself; the signer pays no gas for this, so it gains exactly the fee.
+    const signerBefore = await publicClient.getBalance({ address: signerAccount.address });
+    const withdrawnTo = await treasuryStorefront.withdrawTo(signerAccount.address, {
+      simulate: true,
+      waitForReceipt: true,
+    });
+    expect(withdrawnTo.receipt?.status).toBe("success");
+    expect(await storefront.getCredits(treasuryAccount.address)).toBe(0n);
+    expect(await publicClient.getBalance({ address: signerAccount.address })).toBe(
+      signerBefore + parseEther("0.0025"),
+    );
 
     // A second withdraw reverts; it must never resolve like a success
     // (viem's gas estimation usually surfaces it before sending; the
