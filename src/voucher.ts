@@ -71,8 +71,17 @@ function assertAddressField(value: unknown, field: string): Address {
  * (range open to any buyer); a zero `creator` is not — the contract
  * reverts `ZeroAddress` for it on reserve.
  */
+const VOUCHER_KEYS = new Set(["creator", "rangeStart", "rangeEnd", "price", "expiresAt", "nonce", "buyer"]);
+
 export function normalizeVoucher(voucher: Voucher): NormalizedVoucher {
-  if (!voucher || typeof voucher !== "object") throw new PlucoSdkError("Invalid voucher: expected an object");
+  if (!voucher || typeof voucher !== "object" || Array.isArray(voucher)) {
+    throw new PlucoSdkError("Invalid voucher: expected an object");
+  }
+  // A typo'd extra field (e.g. `buyerr` alongside a zero `buyer`) must not be
+  // silently dropped from the signed/hashed voucher.
+  for (const key of Object.keys(voucher)) {
+    if (!VOUCHER_KEYS.has(key)) throw new PlucoSdkError(`Invalid voucher: unknown field "${key}"`);
+  }
 
   const creator = assertAddressField(voucher.creator, "creator");
   const buyer = assertAddressField(voucher.buyer, "buyer");

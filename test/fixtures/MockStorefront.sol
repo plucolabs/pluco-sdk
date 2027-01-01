@@ -27,7 +27,7 @@ contract MockStorefront {
         uint64 expiresAt;
     }
 
-    bytes32 internal constant VOUCHER_TYPEHASH = keccak256(
+    bytes32 public constant VOUCHER_TYPEHASH = keccak256(
         "Voucher(address creator,uint256 rangeStart,uint256 rangeEnd,uint256 price,uint64 expiresAt,uint256 nonce,address buyer)"
     );
     bytes32 internal constant EIP712_DOMAIN_TYPEHASH =
@@ -55,6 +55,10 @@ contract MockStorefront {
     mapping(uint256 => address) public tokenCreator;
     mapping(uint256 => bool) public mintedToken;
     mapping(uint256 => string) internal _tokenURIs;
+    mapping(uint256 => address) internal _owners;
+    mapping(address => uint256) internal _balances;
+    mapping(uint256 => address) internal _approvals;
+    mapping(address => mapping(address => bool)) internal _operatorApprovals;
 
     event RangeReserved(
         uint256 indexed rangeId,
@@ -177,6 +181,8 @@ contract MockStorefront {
         require(msg.value == range.price, "value");
         require(bytes(tokenURI_).length > 0, "empty uri");
         mintedToken[tokenId] = true;
+        _owners[tokenId] = msg.sender;
+        _balances[msg.sender] += 1;
         tokenCreator[tokenId] = range.creator;
         _tokenURIs[tokenId] = tokenURI_;
         uint256 fee = (range.price * feeBps) / 10_000;
@@ -240,7 +246,77 @@ contract MockStorefront {
     }
 
     function tokenURI(uint256 tokenId) external view returns (string memory) {
+        require(mintedToken[tokenId], "nonexistent token");
         return _tokenURIs[tokenId];
+    }
+
+    function balanceOf(address owner_) external view returns (uint256) {
+        require(owner_ != address(0), "zero owner");
+        return _balances[owner_];
+    }
+
+    function ownerOf(uint256 tokenId) external view returns (address) {
+        address tokenOwner = _owners[tokenId];
+        require(tokenOwner != address(0), "nonexistent token");
+        return tokenOwner;
+    }
+
+    function getApproved(uint256 tokenId) external view returns (address) {
+        require(mintedToken[tokenId], "nonexistent token");
+        return _approvals[tokenId];
+    }
+
+    function isApprovedForAll(address owner_, address operator) external view returns (bool) {
+        return _operatorApprovals[owner_][operator];
+    }
+
+    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
+        return interfaceId == 0x01ffc9a7 || interfaceId == 0x80ac58cd || interfaceId == 0x5b5e139f
+            || interfaceId == 0x2a55205a || interfaceId == 0x49064906;
+    }
+
+    function eip712Domain()
+        external
+        view
+        returns (
+            bytes1 fields,
+            string memory name_,
+            string memory version,
+            uint256 chainId,
+            address verifyingContract,
+            bytes32 salt,
+            uint256[] memory extensions
+        )
+    {
+        return (bytes1(0x0f), "PLUCOStorefront", "1", block.chainid, address(this), bytes32(0), new uint256[](0));
+    }
+
+    function setVoucherSigner(address voucherSigner_) external {
+        require(msg.sender == owner, "owner");
+        require(voucherSigner_ != address(0), "zero");
+        voucherSigner = voucherSigner_;
+        emit VoucherSignerSet(voucherSigner_);
+    }
+
+    function setTreasury(address treasury_) external {
+        require(msg.sender == owner, "owner");
+        require(treasury_ != address(0), "zero");
+        treasury = treasury_;
+        emit TreasurySet(treasury_);
+    }
+
+    function setFeeBps(uint96 feeBps_) external {
+        require(msg.sender == owner, "owner");
+        require(feeBps_ <= 1_000, "fee too high");
+        feeBps = feeBps_;
+        emit FeeSet(feeBps_);
+    }
+
+    function setRoyaltyBps(uint96 royaltyBps_) external {
+        require(msg.sender == owner, "owner");
+        require(royaltyBps_ <= 2_000, "royalty too high");
+        royaltyBps = royaltyBps_;
+        emit RoyaltySet(royaltyBps_);
     }
 
 }

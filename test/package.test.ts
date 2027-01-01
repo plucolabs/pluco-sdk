@@ -32,6 +32,8 @@ const EXPECTED_EXPORTS = [
   "quoteFee",
   "splitPrice",
   "quoteRoyalty",
+  "INTERFACE_IDS",
+  "rangeIdFromReceipt",
 ];
 
 const voucher = {

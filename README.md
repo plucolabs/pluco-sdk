@@ -5,9 +5,9 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript)](tsconfig.json)
 [![viem](https://img.shields.io/badge/viem-typed%20reads%20%26%20writes-F5A623)](https://viem.sh)
 
-TypeScript client for the Pluco Storefront (pluco-core `PlucoStorefront`, EIP-712 domain `PLUCOStorefront` version `1`): typed viem reads and writes for voucher range reservations, mint-on-purchase, voucher invalidation, credits and EIP-2981 `royaltyInfo`, plus EIP-712 voucher hashing and signing that match the contract.
+TypeScript client for the Pluco Storefront (pluco-core `PlucoStorefront`, EIP-712 domain `PLUCOStorefront` version `1`): typed viem reads and writes for voucher range reservations, mint-on-purchase, voucher invalidation, credits, owner admin setters and EIP-2981 `royaltyInfo`, plus EIP-712 voucher hashing and signing that match the contract.
 
-Scope: this SDK covers the **storefront only**. The pluco-core marketplace, factory, registry and per-creator collections are not wrapped here (their ABIs are not exported either); use viem directly for those. ERC-721 transfers/approvals on the storefront are likewise plain viem calls against `storefrontAbi`.
+Scope: this SDK covers the **storefront only**. The pluco-core marketplace, factory, registry and per-creator collections are not wrapped here (their ABIs are not exported either); use viem directly for those. Generic inherited surfaces on the storefront — ERC-721 transfers/approvals (`transferFrom`, `approve`, …) and Ownable ownership transfer/renounce — are likewise plain viem calls against `storefrontAbi`; every storefront-specific write, including the owner-only config setters, is wrapped with an encoder.
 
 ## Install
 
@@ -52,29 +52,27 @@ const voucher = {
 
 const voucherHash = hashVoucher(voucher);
 const signature = await storefront.signVoucher(voucher);
-await walletClient.sendTransaction({
-  account,
-  chain: base,
-  to: storefront.address,
-  data: storefront.prepareReserve(voucher, signature),
-});
 
-const range = await storefront.getRange(1n);
-const prepared = storefront.prepareMintOnPurchase({
-  rangeId: 1n,
-  tokenId: 1n,
-  tokenURI: "ipfs://piece-1",
-  value: range.price,
-});
-await walletClient.sendTransaction({ account, chain: base, to: storefront.address, ...prepared });
+// With waitForReceipt, reserve also returns the reserved range id parsed
+// from the RangeReserved log.
+const reserved = await storefront.reserve(voucher, signature, { simulate: true, waitForReceipt: true });
+const range = await storefront.getRange(reserved.rangeId!);
+
+await storefront.mintOnPurchase(
+  { rangeId: reserved.rangeId!, tokenId: range.start, tokenURI: "ipfs://piece-1", value: range.price },
+  { simulate: true, waitForReceipt: true },
+);
+console.log("owner", await storefront.ownerOf(range.start), "voucher hash", voucherHash);
 ```
+
+A fuller typechecked version lives in [`examples/basic.ts`](examples/basic.ts) (kept compiling by `npm run typecheck`/`lint`; not shipped in the npm tarball).
 
 ## API
 
 - Voucher helpers: `hashVoucher`, `validateVoucher`, `normalizeVoucher`, `voucherDomain`, `voucherTypedData`, `signVoucher`, `VOUCHER_TYPEHASH`, `STOREFRONT_NAME` (`"PLUCOStorefront"`), `STOREFRONT_VERSION` (`"1"`)
 - Fee math: `quoteFee`, `splitPrice`, `quoteRoyalty`, `DEFAULT_FEE_BPS` (250 = 2.5%, the deployment default), `MAX_FEE_BPS` (1000), `MAX_ROYALTY_BPS` (2000), `BPS_DENOMINATOR`. Quotes truncate exactly like the contract's `Math.mulDiv`. The default is only a default — a deployed storefront's fee is `getFeeBps()` on-chain and the owner can change it, so quote against that when the exact split matters.
 - Errors: client-side validation throws `PlucoSdkError` (with a stable `code`) before any RPC; a write that waits for its receipt and reverts throws `TransactionRevertedError` with the hash and receipt attached, instead of resolving like a success.
-- Contract client (`createStorefront(publicClient, walletClient, address)`): reads `getRange`, `getVoucherRange`, `isVoucherUsed`, `isVoucherInvalidated`, `isNonceUsed`, `getTokenRange`, `getTokenCreator`, `getCredits`, `royaltyInfo`, `domainSeparator`, `hashVoucher`, `getFeeBps`, `getRoyaltyBps`, `getTreasury`, `getVoucherSigner`, `getOwner`, `getTotalSupply`, `getRangeCount`, `getMaxSupply`, `getMaxRangeSize`, `isMinted`, `getTokenURI`, `getName`, `getSymbol`; writes `reserve`, `mintOnPurchase`, `invalidateVouchers`, `withdraw`, `withdrawTo`; calldata encoders `prepareReserve`, `prepareMintOnPurchase`, `prepareInvalidateVouchers`, `prepareWithdraw`, `prepareWithdrawTo` (every write can be encoded for an external signer/multisig)
+- Contract client (`createStorefront(publicClient, walletClient, address)`): reads `getRange`, `getVoucherRange`, `isVoucherUsed`, `isVoucherInvalidated`, `isNonceUsed`, `getTokenRange`, `getTokenCreator`, `getCredits`, `royaltyInfo`, `domainSeparator`, `eip712Domain`, `hashVoucher`, `getFeeBps`, `getRoyaltyBps`, `getTreasury`, `getVoucherSigner`, `getOwner`, `getTotalSupply`, `getRangeCount`, `getMaxSupply`, `getMaxRangeSize`, `isMinted`, `getTokenURI`, `getName`, `getSymbol`, `balanceOf`, `ownerOf`, `getApproved`, `isApprovedForAll`, `supportsInterface` (with `INTERFACE_IDS` for ERC-165/721/721-metadata/2981 detection); writes `reserve`, `mintOnPurchase`, `invalidateVouchers`, `withdraw`, `withdrawTo`, plus owner-only `setFeeBps`, `setRoyaltyBps`, `setTreasury`, `setVoucherSigner`; calldata encoders `prepareReserve`, `prepareMintOnPurchase`, `prepareInvalidateVouchers`, `prepareWithdraw`, `prepareWithdrawTo`, `prepareSetFeeBps`, `prepareSetRoyaltyBps`, `prepareSetTreasury`, `prepareSetVoucherSigner` (every wrapped write can be encoded for an external signer/multisig). `reserve` with a waited receipt returns the `rangeId` parsed from the `RangeReserved` log; `rangeIdFromReceipt(receipt, address)` does the same for receipts obtained elsewhere
 - ABI exports: `storefrontAbi` / `plucoStorefrontAbi` (the full contract ABI, generated from the pluco-core artifact — see below), `voucherTuple`, plus the types in `src/types.ts`
 - Every write accepts `WriteOptions`: `{ simulate: true }` runs `eth_call` first so a reverting write throws before gas is spent, `{ waitForReceipt: true }` (or `{ confirmations: n }`) waits and returns the receipt on the result:
 
@@ -85,7 +83,7 @@ const { hash, receipt } = await storefront.reserve(voucher, signature, {
 });
 ```
 
-Voucher and hash arguments are validated before use; invalid addresses (including a zero creator, a zero storefront/verifying contract, and mixed-case addresses with a bad EIP-55 checksum), hashes, signatures (length, `v`, and `r`/`s` range including malleable high-`s`), ranges, prices, ids/amounts outside uint256, and non-integer or unsafe numerics throw a `PlucoSdkError` naming the field. Token ids and wei amounts above 2^53 must be `bigint`. Public/wallet clients bound to different chains are rejected at construction.
+Voucher, mint-args and hash arguments are validated before use — unknown/typo'd object fields are rejected instead of silently dropped; invalid addresses (including a zero creator, a zero storefront/verifying contract, and mixed-case addresses with a bad EIP-55 checksum), hashes, signatures (length, `v`, and `r`/`s` range including malleable high-`s`), ranges, prices, ids/amounts outside uint256, and non-integer or unsafe numerics throw a `PlucoSdkError` naming the field. Token ids and wei amounts above 2^53 must be `bigint`. Public/wallet clients bound to different chains are rejected at construction.
 
 ## ABI generation
 

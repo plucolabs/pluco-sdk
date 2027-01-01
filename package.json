@@ -1,7 +1,7 @@
 {
   "name": "@plucolabs/pluco-sdk",
-  "version": "0.3.2",
-  "description": "TypeScript SDK for the Pluco Storefront (pluco-core PlucoStorefront, EIP-712 domain PLUCOStorefront): typed viem reads and writes for reserve, mint-on-purchase, invalidateVouchers, credits, fee/royalty quotes and royaltyInfo",
+  "version": "0.3.3",
+  "description": "TypeScript SDK for the Pluco Storefront (pluco-core PlucoStorefront, EIP-712 domain PLUCOStorefront): typed viem reads and writes for reserve, mint-on-purchase, invalidateVouchers, credits, owner admin setters, fee/royalty quotes and royaltyInfo",
   "license": "MIT",
   "author": "vectolith",
   "type": "module",
@@ -41,7 +41,7 @@
     "build": "tsup && tsc -p tsconfig.build.json && node scripts/copy-dcts.mjs",
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint src test scripts tsup.config.ts vitest.config.ts",
+    "lint": "oxlint src test scripts examples tsup.config.ts vitest.config.ts",
     "test": "vitest run",
     "test:unit": "vitest run --exclude test/storefront.test.ts",
     "test:coverage": "vitest run --coverage",

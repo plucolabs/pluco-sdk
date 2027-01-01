@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.3
+
+- Owner admin surface completed: `setFeeBps` / `setRoyaltyBps` / `setTreasury` / `setVoucherSigner` writes plus `prepareSetFeeBps` / `prepareSetRoyaltyBps` / `prepareSetTreasury` / `prepareSetVoucherSigner` encoders, so every storefront-specific write is wrapped and encodable (generic ERC-721 transfer/approval and Ownable ownership calls remain plain viem against `storefrontAbi`). Above-cap bps (1000 fee / 2000 royalty) and zero treasury/signer addresses are rejected client-side. ABI unchanged, still aligned to pluco-core 8de1554 (`npm run check:abi`).
+- Read surface completed: `balanceOf`, `ownerOf`, `getApproved`, `isApprovedForAll`, `supportsInterface` (with exported `INTERFACE_IDS`) and ERC-5267 `eip712Domain()`. Inputs that can only revert are rejected before RPC (zero `balanceOf` account, zero token id for `ownerOf`/`getApproved`/`getTokenURI`, malformed bytes4 interface id). `getFeeBps`/`getRoyaltyBps` now fail loudly if the contract returns above the storefront caps instead of quoting from a wrong/hostile contract.
+- `reserve(..., { waitForReceipt: true })` returns the reserved `rangeId` parsed from the receipt's `RangeReserved` log (`ReserveResult`); standalone `rangeIdFromReceipt(receipt, storefrontAddress)` covers externally-sent reserves and ignores other contracts' logs in batched receipts.
+- Strict object validation: unknown/typo'd fields on vouchers and mint args are rejected instead of silently dropped from the signed voucher / mint (same rule `WriteOptions` already had).
+- Packaging/examples: `pack:check` now also verifies exports-map targets are in the tarball, every `dist/*.d.ts` has a `.d.cts` twin with no ESM `.js` specifiers left, `main`/`module`/`types` agree with the exports map, and `examples/` never ships; `copy-dcts` walks `dist/` recursively and rewrites dynamic-import specifiers too. New typechecked `examples/basic.ts` (README snippet mirrors it) is covered by `typecheck`/`lint`. Mock fixture mirrors the setters and new reads so the anvil suite exercises them without a core checkout.
+
 ## 0.3.2
 
 - Calldata encoders completed: `prepareWithdraw()` and `prepareWithdrawTo(recipient)` join `prepareReserve` / `prepareMintOnPurchase` / `prepareInvalidateVouchers`, so every write can be encoded for an external signer, batcher or multisig without sending through the SDK. `prepareWithdrawTo` rejects a zero or malformed recipient client-side, same as `withdrawTo`.

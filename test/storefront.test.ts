@@ -13,7 +13,7 @@ import {
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { createStorefront, hashVoucher, quoteFee, splitPrice, voucherDomain } from "../src/index.js";
+import { INTERFACE_IDS, createStorefront, hashVoucher, quoteFee, splitPrice, voucherDomain } from "../src/index.js";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const RPC_URL = process.env.ANVIL_RPC_URL ?? "http://127.0.0.1:8545";
@@ -131,6 +131,9 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     const reserved = await storefront.reserve(voucher, signature, { simulate: true, waitForReceipt: true });
     expect(reserved.hash).toMatch(/^0x[0-9a-f]{64}$/);
     expect(reserved.receipt?.status).toBe("success");
+    // The range id is parsed from the receipt's RangeReserved log.
+    expect(reserved.rangeId).toBe(1n);
+    expect(storefront.rangeIdFromReceipt(reserved.receipt!)).toBe(1n);
 
     const voucherHash = hashVoucher(voucher);
     expect(await storefront.getVoucherRange(voucherHash)).toBe(1n);
@@ -182,6 +185,18 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     expect(await storefront.isMinted(2n)).toBe(false);
     expect(await storefront.getTokenURI(1n)).toBe("ipfs://piece-1");
     expect(await storefront.getTokenRange(1n)).toBe(1n);
+    expect(await storefront.ownerOf(1n)).toBe(account.address);
+    expect(await storefront.balanceOf(account.address)).toBe(1n);
+    expect(await storefront.getApproved(1n)).toBe("0x0000000000000000000000000000000000000000");
+    expect(await storefront.isApprovedForAll(account.address, signerAccount.address)).toBe(false);
+    expect(await storefront.supportsInterface(INTERFACE_IDS.erc721)).toBe(true);
+    expect(await storefront.supportsInterface(INTERFACE_IDS.erc2981)).toBe(true);
+    expect(await storefront.supportsInterface("0xffffffff")).toBe(false);
+    const domain = await storefront.eip712Domain();
+    expect(domain.name).toBe("PLUCOStorefront");
+    expect(domain.version).toBe("1");
+    expect(domain.chainId).toBe(31337);
+    expect(domain.verifyingContract).toBe(storefrontAddress);
 
     // The mint split exactly 2.5% to treasury, the rest to the creator,
     // matching the SDK's pure quote helpers.
@@ -219,5 +234,18 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     const wrongVoucher = { ...voucher, rangeStart: 6n, rangeEnd: 7n, nonce: 3n };
     const wrongSignature = await storefront.signVoucher(wrongVoucher);
     await expect(storefront.reserve(wrongVoucher, wrongSignature, { simulate: true })).rejects.toThrow();
+
+    // Owner-only admin setters, encoded and sent through the SDK.
+    expect(storefront.prepareSetFeeBps(300)).toMatch(/^0x/);
+    await storefront.setFeeBps(300, { simulate: true, waitForReceipt: true });
+    expect(await storefront.getFeeBps()).toBe(300);
+    await storefront.setRoyaltyBps(800n, { waitForReceipt: true });
+    expect(await storefront.getRoyaltyBps()).toBe(800);
+    await storefront.setTreasury(signerAccount.address, { waitForReceipt: true });
+    expect(await storefront.getTreasury()).toBe(signerAccount.address);
+    await storefront.setVoucherSigner(treasuryAccount.address, { waitForReceipt: true });
+    expect(await storefront.getVoucherSigner()).toBe(treasuryAccount.address);
+    // A non-owner cannot move the fee (simulate surfaces the revert).
+    await expect(signerStorefront.setFeeBps(1, { simulate: true })).rejects.toThrow();
   });
 });

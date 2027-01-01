@@ -3,10 +3,12 @@ import {
   getAddress,
   isAddress,
   isHex,
+  parseEventLogs,
   zeroAddress,
   type Address,
   type Hex,
   type PublicClient,
+  type TransactionReceipt,
   type WalletClient,
   type Account,
   type Chain,
@@ -14,7 +16,17 @@ import {
 } from "viem";
 import { storefrontAbi } from "./abi.js";
 import { PlucoSdkError, TransactionRevertedError } from "./errors.js";
-import type { MintOnPurchaseArgs, Range, RoyaltyInfo, TxResult, Voucher, WriteOptions } from "./types.js";
+import { MAX_FEE_BPS, MAX_ROYALTY_BPS } from "./fees.js";
+import type {
+  Eip712Domain,
+  MintOnPurchaseArgs,
+  Range,
+  ReserveResult,
+  RoyaltyInfo,
+  TxResult,
+  Voucher,
+  WriteOptions,
+} from "./types.js";
 import { normalizeVoucher, signVoucher } from "./voucher.js";
 
 /** Typed client bound to one deployed PlucoStorefront address. */
@@ -61,6 +73,18 @@ export interface StorefrontClient {
   isMinted(tokenId: bigint): Promise<boolean>;
   /** Metadata URI of a minted token (reverts on-chain for unminted ids). */
   getTokenURI(tokenId: bigint): Promise<string>;
+  /** Number of storefront tokens an account owns (zero account rejected: it reverts on-chain). */
+  balanceOf(owner: Address): Promise<bigint>;
+  /** Current owner of a minted token (reverts on-chain for unminted ids). */
+  ownerOf(tokenId: bigint): Promise<Address>;
+  /** Account approved to transfer a token, or the zero address (reverts for unminted ids). */
+  getApproved(tokenId: bigint): Promise<Address>;
+  /** True when `operator` may transfer all of `owner`'s storefront tokens. */
+  isApprovedForAll(owner: Address, operator: Address): Promise<boolean>;
+  /** ERC-165 feature detection; see `INTERFACE_IDS` for the ids this contract supports. */
+  supportsInterface(interfaceId: Hex): Promise<boolean>;
+  /** ERC-5267 EIP-712 domain fields, to verify name/version/chain/contract before signing. */
+  eip712Domain(): Promise<Eip712Domain>;
   /** ERC-721 collection name. */
   getName(): Promise<string>;
   /** ERC-721 collection symbol. */
@@ -81,8 +105,20 @@ export interface StorefrontClient {
   prepareWithdraw(): Hex;
   /** Encode calldata for `withdrawTo`; zero recipient rejected client-side. */
   prepareWithdrawTo(recipient: Address): Hex;
-  /** Send a `reserve` transaction and return its hash (and receipt if requested). */
-  reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<TxResult>;
+  /** Encode calldata for owner-only `setFeeBps`; above the 1000 bps cap rejected client-side. */
+  prepareSetFeeBps(feeBps: number | bigint): Hex;
+  /** Encode calldata for owner-only `setRoyaltyBps`; above the 2000 bps cap rejected client-side. */
+  prepareSetRoyaltyBps(royaltyBps: number | bigint): Hex;
+  /** Encode calldata for owner-only `setTreasury`; zero address rejected client-side. */
+  prepareSetTreasury(treasury: Address): Hex;
+  /** Encode calldata for owner-only `setVoucherSigner`; zero address rejected client-side. */
+  prepareSetVoucherSigner(voucherSigner: Address): Hex;
+  /**
+   * Send a `reserve` transaction and return its hash (and receipt if
+   * requested). With a receipt, `rangeId` is parsed from the
+   * `RangeReserved` log.
+   */
+  reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<ReserveResult>;
   /** Send a `mintOnPurchase` transaction with the required value. */
   mintOnPurchase(args: MintOnPurchaseArgs, options?: WriteOptions): Promise<TxResult>;
   /** Send an `invalidateVouchers` transaction. */
@@ -96,6 +132,19 @@ export interface StorefrontClient {
    * client-side (the contract reverts `ZeroAddress`).
    */
   withdrawTo(recipient: Address, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: set the protocol fee in bps (250 = 2.5%, hard cap 1000). */
+  setFeeBps(feeBps: number | bigint, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: set the EIP-2981 royalty in bps (hard cap 2000). */
+  setRoyaltyBps(royaltyBps: number | bigint, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: set the treasury credited with protocol fees (zero rejected client-side). */
+  setTreasury(treasury: Address, options?: WriteOptions): Promise<TxResult>;
+  /**
+   * Owner-only: set the voucher signer (zero rejected client-side).
+   * Vouchers signed by the previous signer stop verifying immediately.
+   */
+  setVoucherSigner(voucherSigner: Address, options?: WriteOptions): Promise<TxResult>;
+  /** Range id from a reserve receipt's `RangeReserved` log, if present. */
+  rangeIdFromReceipt(receipt: TransactionReceipt): bigint | undefined;
 }
 
 function assertAddress(value: string, name: string): Address {
@@ -161,6 +210,52 @@ function assertPositiveUint(value: bigint | number, name: string): bigint {
   const parsed = assertUint(value, name);
   if (parsed === 0n) throw new PlucoSdkError(`Invalid ${name}: must be greater than zero`);
   return parsed;
+}
+
+function assertNonZeroAddress(value: string, name: string): Address {
+  const address = assertAddress(value, name);
+  if (address === zeroAddress) {
+    throw new PlucoSdkError(`Invalid ${name} address: must not be the zero address`);
+  }
+  return address;
+}
+
+function assertBpsArg(value: number | bigint, name: string, max: number): bigint {
+  const parsed =
+    typeof value === "bigint" ? value : typeof value === "number" && Number.isSafeInteger(value) ? BigInt(value) : null;
+  if (parsed === null || parsed < 0n || parsed > BigInt(max)) {
+    throw new PlucoSdkError(`Invalid ${name}: expected an integer between 0 and ${max} bps`);
+  }
+  return parsed;
+}
+
+function assertBytes4(value: string, name: string): Hex {
+  if (typeof value !== "string" || !isHex(value, { strict: true }) || value.length !== 10) {
+    throw new PlucoSdkError(`Invalid ${name}: expected a 4-byte hex string (e.g. "0x80ac58cd")`);
+  }
+  return value;
+}
+
+/**
+ * Range id reserved by a `reserve` transaction, parsed from the receipt's
+ * `RangeReserved` log emitted by `storefrontAddress`. Returns `undefined`
+ * when the receipt carries no such log (reverted, wrong contract, or a
+ * different call) instead of guessing. Logs from other contracts in the
+ * same receipt (e.g. a batched/multisig execution) are ignored.
+ */
+export function rangeIdFromReceipt(
+  receipt: TransactionReceipt,
+  storefrontAddress: Address,
+): bigint | undefined {
+  const storefront = assertAddress(storefrontAddress, "storefront");
+  if (!receipt || typeof receipt !== "object" || !Array.isArray(receipt.logs)) {
+    throw new PlucoSdkError("Invalid receipt: expected a transaction receipt with a logs array");
+  }
+  const logs = receipt.logs.filter(
+    (log) => typeof log?.address === "string" && log.address.toLowerCase() === storefront.toLowerCase(),
+  );
+  const [event] = parseEventLogs({ abi: storefrontAbi, eventName: "RangeReserved", logs, strict: false });
+  return event?.args.rangeId;
 }
 
 function assertWriteOptions(options?: WriteOptions): Required<Pick<WriteOptions, "simulate" | "waitForReceipt">> & {
@@ -237,7 +332,16 @@ export function createStorefront<
   const wallet = walletClient as unknown as WalletClient<Transport, Chain | undefined, Account>;
 
   async function write(
-    functionName: "reserve" | "mintOnPurchase" | "invalidateVouchers" | "withdraw" | "withdrawTo",
+    functionName:
+      | "reserve"
+      | "mintOnPurchase"
+      | "invalidateVouchers"
+      | "withdraw"
+      | "withdrawTo"
+      | "setFeeBps"
+      | "setRoyaltyBps"
+      | "setTreasury"
+      | "setVoucherSigner",
     args: readonly unknown[],
     value: bigint | undefined,
     options?: WriteOptions,
@@ -360,19 +464,32 @@ export function createStorefront<
     },
 
     async getFeeBps(): Promise<number> {
-      return Number(
-        (await pub.readContract({ address: storefront, abi: storefrontAbi, functionName: "feeBps" })) as bigint,
-      );
+      const feeBps = (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "feeBps",
+      })) as bigint;
+      // A real PlucoStorefront caps this at MAX_FEE_BPS; anything above means
+      // the address is not a storefront, and Number() could also lose
+      // precision on a hostile uint96. Fail loudly instead of quoting wrong.
+      if (feeBps < 0n || feeBps > BigInt(MAX_FEE_BPS)) {
+        throw new PlucoSdkError(`Unexpected feeBps ${feeBps}: above the storefront cap of ${MAX_FEE_BPS} bps`);
+      }
+      return Number(feeBps);
     },
 
     async getRoyaltyBps(): Promise<number> {
-      return Number(
-        (await pub.readContract({
-          address: storefront,
-          abi: storefrontAbi,
-          functionName: "royaltyBps",
-        })) as bigint,
-      );
+      const royaltyBps = (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "royaltyBps",
+      })) as bigint;
+      if (royaltyBps < 0n || royaltyBps > BigInt(MAX_ROYALTY_BPS)) {
+        throw new PlucoSdkError(
+          `Unexpected royaltyBps ${royaltyBps}: above the storefront cap of ${MAX_ROYALTY_BPS} bps`,
+        );
+      }
+      return Number(royaltyBps);
     },
 
     async getTreasury(): Promise<Address> {
@@ -441,12 +558,70 @@ export function createStorefront<
     },
 
     async getTokenURI(tokenId: bigint): Promise<string> {
+      // Token ids start at 1; tokenURI(0) can only revert on-chain.
       return (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "tokenURI",
-        args: [assertUint(tokenId, "tokenId")],
+        args: [assertPositiveUint(tokenId, "tokenId")],
       })) as string;
+    },
+
+    async balanceOf(owner: Address): Promise<bigint> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "balanceOf",
+        args: [assertNonZeroAddress(owner, "owner")],
+      })) as bigint;
+    },
+
+    async ownerOf(tokenId: bigint): Promise<Address> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "ownerOf",
+        args: [assertPositiveUint(tokenId, "tokenId")],
+      })) as Address;
+    },
+
+    async getApproved(tokenId: bigint): Promise<Address> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "getApproved",
+        args: [assertPositiveUint(tokenId, "tokenId")],
+      })) as Address;
+    },
+
+    async isApprovedForAll(owner: Address, operator: Address): Promise<boolean> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "isApprovedForAll",
+        args: [assertAddress(owner, "owner"), assertAddress(operator, "operator")],
+      })) as boolean;
+    },
+
+    async supportsInterface(interfaceId: Hex): Promise<boolean> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "supportsInterface",
+        args: [assertBytes4(interfaceId, "interfaceId")],
+      })) as boolean;
+    },
+
+    async eip712Domain(): Promise<Eip712Domain> {
+      const [fields, name, version, chainId, verifyingContract, salt, extensions] = (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "eip712Domain",
+      })) as readonly [Hex, string, string, bigint, Address, Hex, readonly bigint[]];
+      if (chainId <= 0n || chainId > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new PlucoSdkError(`Unexpected eip712Domain chainId ${chainId}: not a safe positive integer`);
+      }
+      return { fields, name, version, chainId: Number(chainId), verifyingContract, salt, extensions: [...extensions] };
     },
 
     async getName(): Promise<string> {
@@ -496,7 +671,16 @@ export function createStorefront<
     },
 
     prepareMintOnPurchase(args: MintOnPurchaseArgs): { data: Hex; value: bigint } {
-      if (!args || typeof args !== "object") throw new PlucoSdkError("Invalid mintOnPurchase args: expected an object");
+      if (!args || typeof args !== "object" || Array.isArray(args)) {
+        throw new PlucoSdkError("Invalid mintOnPurchase args: expected an object");
+      }
+      // A typo'd extra field must not be silently dropped (same rule as
+      // WriteOptions and voucher fields).
+      for (const key of Object.keys(args)) {
+        if (key !== "rangeId" && key !== "tokenId" && key !== "tokenURI" && key !== "value") {
+          throw new PlucoSdkError(`Invalid mintOnPurchase args: unknown field "${key}"`);
+        }
+      }
       // Range ids start at 1, token ids start at 1 and a reserved range price
       // is always > 0, so zero in any of these can only revert on-chain.
       const rangeId = assertPositiveUint(args.rangeId, "rangeId");
@@ -549,15 +733,57 @@ export function createStorefront<
       return encodeFunctionData({ abi: storefrontAbi, functionName: "withdrawTo", args: [to] });
     },
 
-    async reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<TxResult> {
-      return write("reserve", [normalizeVoucher(voucher), assertSignature(signature)], undefined, options);
+    prepareSetFeeBps(feeBps: number | bigint): Hex {
+      return encodeFunctionData({
+        abi: storefrontAbi,
+        functionName: "setFeeBps",
+        args: [assertBpsArg(feeBps, "feeBps", MAX_FEE_BPS)],
+      });
+    },
+
+    prepareSetRoyaltyBps(royaltyBps: number | bigint): Hex {
+      return encodeFunctionData({
+        abi: storefrontAbi,
+        functionName: "setRoyaltyBps",
+        args: [assertBpsArg(royaltyBps, "royaltyBps", MAX_ROYALTY_BPS)],
+      });
+    },
+
+    prepareSetTreasury(treasury: Address): Hex {
+      return encodeFunctionData({
+        abi: storefrontAbi,
+        functionName: "setTreasury",
+        args: [assertNonZeroAddress(treasury, "treasury")],
+      });
+    },
+
+    prepareSetVoucherSigner(voucherSigner: Address): Hex {
+      return encodeFunctionData({
+        abi: storefrontAbi,
+        functionName: "setVoucherSigner",
+        args: [assertNonZeroAddress(voucherSigner, "voucherSigner")],
+      });
+    },
+
+    async reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<ReserveResult> {
+      const result = await write("reserve", [normalizeVoucher(voucher), assertSignature(signature)], undefined, options);
+      if (!result.receipt) return result;
+      const rangeId = rangeIdFromReceipt(result.receipt, storefront);
+      return rangeId === undefined ? result : { ...result, rangeId };
     },
 
     async mintOnPurchase(args: MintOnPurchaseArgs, options?: WriteOptions): Promise<TxResult> {
       // Validate and capture every field exactly once, then write by name so
       // simulate/receipt work. (Re-reading args after validation would let a
       // getter swap in different values than the ones that were checked.)
-      if (!args || typeof args !== "object") throw new PlucoSdkError("Invalid mintOnPurchase args: expected an object");
+      if (!args || typeof args !== "object" || Array.isArray(args)) {
+        throw new PlucoSdkError("Invalid mintOnPurchase args: expected an object");
+      }
+      for (const key of Object.keys(args)) {
+        if (key !== "rangeId" && key !== "tokenId" && key !== "tokenURI" && key !== "value") {
+          throw new PlucoSdkError(`Invalid mintOnPurchase args: unknown field "${key}"`);
+        }
+      }
       const captured: MintOnPurchaseArgs = {
         rangeId: args.rangeId,
         tokenId: args.tokenId,
@@ -587,6 +813,30 @@ export function createStorefront<
       // Validate via the encoder (zero/malformed recipient), then write by name.
       client.prepareWithdrawTo(recipient);
       return write("withdrawTo", [assertAddress(recipient, "recipient")], undefined, options);
+    },
+
+    async setFeeBps(feeBps: number | bigint, options?: WriteOptions): Promise<TxResult> {
+      client.prepareSetFeeBps(feeBps);
+      return write("setFeeBps", [assertBpsArg(feeBps, "feeBps", MAX_FEE_BPS)], undefined, options);
+    },
+
+    async setRoyaltyBps(royaltyBps: number | bigint, options?: WriteOptions): Promise<TxResult> {
+      client.prepareSetRoyaltyBps(royaltyBps);
+      return write("setRoyaltyBps", [assertBpsArg(royaltyBps, "royaltyBps", MAX_ROYALTY_BPS)], undefined, options);
+    },
+
+    async setTreasury(treasury: Address, options?: WriteOptions): Promise<TxResult> {
+      client.prepareSetTreasury(treasury);
+      return write("setTreasury", [assertNonZeroAddress(treasury, "treasury")], undefined, options);
+    },
+
+    async setVoucherSigner(voucherSigner: Address, options?: WriteOptions): Promise<TxResult> {
+      client.prepareSetVoucherSigner(voucherSigner);
+      return write("setVoucherSigner", [assertNonZeroAddress(voucherSigner, "voucherSigner")], undefined, options);
+    },
+
+    rangeIdFromReceipt(receipt: TransactionReceipt): bigint | undefined {
+      return rangeIdFromReceipt(receipt, storefront);
     },
   };
 

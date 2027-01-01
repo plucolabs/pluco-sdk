@@ -42,6 +42,18 @@ export interface RoyaltyInfo {
   royaltyAmount: bigint;
 }
 
+/** ERC-5267 `eip712Domain()` fields of the storefront. */
+export interface Eip712Domain {
+  /** Bitmask of the domain fields present (`0x0f` for PlucoStorefront). */
+  fields: Hex;
+  name: string;
+  version: string;
+  chainId: number;
+  verifyingContract: Address;
+  salt: Hex;
+  extensions: bigint[];
+}
+
 export interface ReserveArgs {
   voucher: Voucher;
   signature: Hex;
@@ -83,4 +95,16 @@ export interface TxResult {
    * `TransactionRevertedError` instead.
    */
   receipt?: TransactionReceipt;
+}
+
+/**
+ * Result of `reserve`. `rangeId` is parsed from the receipt's
+ * `RangeReserved` log, so it is present only when `waitForReceipt` (or
+ * `confirmations`) was requested and the log was found; without a receipt
+ * the id is not knowable from the hash alone (read `getVoucherRange` with
+ * the voucher hash once the transaction lands, or parse a receipt later
+ * with `rangeIdFromReceipt`).
+ */
+export interface ReserveResult extends TxResult {
+  rangeId?: bigint;
 }

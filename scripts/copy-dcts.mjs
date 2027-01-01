@@ -11,10 +11,16 @@ import { fileURLToPath } from "node:url";
 
 const dist = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist");
 let count = 0;
-for (const file of readdirSync(dist)) {
+// Walk recursively so a future src/ subdirectory cannot silently ship
+// without CJS declarations; rewrite static and dynamic relative imports.
+for (const entry of readdirSync(dist, { recursive: true })) {
+  const file = String(entry);
   if (!file.endsWith(".d.ts")) continue;
   const source = readFileSync(join(dist, file), "utf8");
-  const rewritten = source.replace(/(from\s+["'])(\.\/[^"']+)\.js(["'])/g, "$1$2.cjs$3");
+  const rewritten = source.replace(
+    /((?:from\s+|import\s*\(\s*)["'])(\.{1,2}\/[^"']+)\.js(["'])/g,
+    "$1$2.cjs$3",
+  );
   writeFileSync(join(dist, file.replace(/\.d\.ts$/, ".d.cts")), rewritten);
   count += 1;
 }
