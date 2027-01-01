@@ -34,6 +34,33 @@ const EXPECTED_EXPORTS = [
   "quoteRoyalty",
   "INTERFACE_IDS",
   "rangeIdFromReceipt",
+  "rangeReservedFromReceipt",
+  "marketplaceAbi",
+  "plucoMarketplaceAbi",
+  "collectionAbi",
+  "factoryAbi",
+  "registryAbi",
+  "creatorAttestationAbi",
+  "createMarketplace",
+  "delistedFromReceipt",
+  "soldFromReceipt",
+  "offerAcceptedFromReceipt",
+  "createFactory",
+  "createRegistry",
+  "createAttestation",
+  "collectionCreatedFromReceipt",
+  "CLAIM_TYPEHASH",
+  "COLLECTION_WIDE",
+  "MAX_NAME_LENGTH",
+  "MAX_TOKEN_URI_LENGTH",
+  "MAX_RANGE_SIZE",
+  "MAX_INVALIDATE_BATCH",
+  "MAX_PAGE_SIZE",
+  "MARKETPLACE_MAX_FEE_BPS",
+  "FACTORY_DEFAULT_MAX_PER_WALLET",
+  "validateName",
+  "validateTokenURI",
+  "validateEvidenceURI",
 ];
 
 const voucher = {
@@ -48,7 +75,7 @@ const voucher = {
 
 describe("built package", () => {
   it("emits ESM, CJS and type declarations", () => {
-    for (const file of ["dist/index.js", "dist/index.cjs", "dist/index.d.ts", "dist/index.d.cts", "dist/fees.d.cts", "dist/storefront.d.cts"]) {
+    for (const file of ["dist/index.js", "dist/index.cjs", "dist/index.d.ts", "dist/index.d.cts", "dist/fees.d.cts", "dist/storefront.d.cts", "dist/marketplace.d.cts", "dist/core.d.cts", "dist/limits.d.cts"]) {
       expect(existsSync(resolve(root, file)), `${file} is missing; run npm run build first`).toBe(true);
     }
   });

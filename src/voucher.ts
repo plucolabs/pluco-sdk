@@ -13,6 +13,7 @@ import {
   type Transport,
 } from "viem";
 import { PlucoSdkError } from "./errors.js";
+import { MAX_RANGE_SIZE } from "./limits.js";
 import type { NormalizedVoucher, Voucher } from "./types.js";
 
 /** EIP-712 domain name of the PlucoStorefront contract (pluco-core PlucoVoucherLib.DOMAIN_NAME). */
@@ -96,6 +97,11 @@ export function normalizeVoucher(voucher: Voucher): NormalizedVoucher {
   if (rangeStart <= 0n) throw new PlucoSdkError("Voucher rangeStart must be greater than zero");
   if (rangeEnd < rangeStart) throw new PlucoSdkError("Voucher rangeEnd must be greater than or equal to rangeStart");
   if (rangeEnd > UINT128_MAX) throw new PlucoSdkError("Voucher rangeEnd exceeds the storefront maxSupply cap (uint128 max)");
+  // Core 9a7c378 caps every deployment's maxRangeSize at 1000, so a longer
+  // range can only revert RangeTooLarge on any storefront.
+  if (rangeEnd - rangeStart + 1n > BigInt(MAX_RANGE_SIZE)) {
+    throw new PlucoSdkError(`Voucher range length exceeds the storefront maxRangeSize cap of ${MAX_RANGE_SIZE}`);
+  }
   if (price <= 0n) throw new PlucoSdkError("Voucher price must be greater than zero");
   if (price > UINT256_MAX) throw new PlucoSdkError("Voucher price is out of uint256 range");
   if (expiresAt <= 0n || expiresAt > UINT64_MAX) throw new PlucoSdkError("Voucher expiresAt is out of uint64 range");

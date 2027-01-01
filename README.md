@@ -5,9 +5,9 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript)](tsconfig.json)
 [![viem](https://img.shields.io/badge/viem-typed%20reads%20%26%20writes-F5A623)](https://viem.sh)
 
-TypeScript client for the Pluco Storefront (pluco-core `PlucoStorefront`, EIP-712 domain `PLUCOStorefront` version `1`): typed viem reads and writes for voucher range reservations, mint-on-purchase, voucher invalidation, credits, owner admin setters and EIP-2981 `royaltyInfo`, plus EIP-712 voucher hashing and signing that match the contract.
+TypeScript client for pluco-core `9a7c378`: typed viem reads and writes for the Storefront (voucher range reservations, mint-on-purchase, voucher invalidation, credits, owner admin setters, EIP-2981 `royaltyInfo`; EIP-712 domain `PLUCOStorefront` version `1`), the Marketplace (guarded buy — see below), Factory, Registry and Creator Attestation, plus EIP-712 voucher hashing and signing that match the contract. All six contract ABIs are exported.
 
-Scope: this SDK covers the **storefront only**. The pluco-core marketplace, factory, registry and per-creator collections are not wrapped here (their ABIs are not exported either); use viem directly for those. Generic inherited surfaces on the storefront — ERC-721 transfers/approvals (`transferFrom`, `approve`, …) and Ownable ownership transfer/renounce — are likewise plain viem calls against `storefrontAbi`; every storefront-specific write, including the owner-only config setters, is wrapped with an encoder.
+Scope: per-creator collections are not wrapped in a client (use `collectionAbi` with viem plus the exported `validate*` cap helpers). Generic inherited surfaces — ERC-721 transfers/approvals (`transferFrom`, `approve`, …) and Ownable ownership transfer — are plain viem calls against the exported ABIs. `renounceOwnership()` always reverts `RenounceDisabled` on every core contract and is deliberately not wrapped.
 
 ## Install
 
@@ -73,7 +73,10 @@ A fuller typechecked version lives in [`examples/basic.ts`](examples/basic.ts) (
 - Fee math: `quoteFee`, `splitPrice`, `quoteRoyalty`, `DEFAULT_FEE_BPS` (250 = 2.5%, the deployment default), `MAX_FEE_BPS` (1000), `MAX_ROYALTY_BPS` (2000), `BPS_DENOMINATOR`. Quotes truncate exactly like the contract's `Math.mulDiv`. The default is only a default — a deployed storefront's fee is `getFeeBps()` on-chain and the owner can change it, so quote against that when the exact split matters.
 - Errors: client-side validation throws `PlucoSdkError` (with a stable `code`) before any RPC; a write that waits for its receipt and reverts throws `TransactionRevertedError` with the hash and receipt attached, instead of resolving like a success.
 - Contract client (`createStorefront(publicClient, walletClient, address)`): reads `getRange`, `getVoucherRange`, `isVoucherUsed`, `isVoucherInvalidated`, `isNonceUsed`, `getTokenRange`, `getTokenCreator`, `getCredits`, `royaltyInfo`, `domainSeparator`, `eip712Domain`, `hashVoucher`, `getFeeBps`, `getRoyaltyBps`, `getTreasury`, `getVoucherSigner`, `getOwner`, `getTotalSupply`, `getRangeCount`, `getMaxSupply`, `getMaxRangeSize`, `isMinted`, `getTokenURI`, `getName`, `getSymbol`, `balanceOf`, `ownerOf`, `getApproved`, `isApprovedForAll`, `supportsInterface` (with `INTERFACE_IDS` for ERC-165/721/721-metadata/2981 detection); writes `reserve`, `mintOnPurchase`, `invalidateVouchers`, `withdraw`, `withdrawTo`, plus owner-only `setFeeBps`, `setRoyaltyBps`, `setTreasury`, `setVoucherSigner`; calldata encoders `prepareReserve`, `prepareMintOnPurchase`, `prepareInvalidateVouchers`, `prepareWithdraw`, `prepareWithdrawTo`, `prepareSetFeeBps`, `prepareSetRoyaltyBps`, `prepareSetTreasury`, `prepareSetVoucherSigner` (every wrapped write can be encoded for an external signer/multisig). `reserve` with a waited receipt returns the `rangeId` parsed from the `RangeReserved` log; `rangeIdFromReceipt(receipt, address)` does the same for receipts obtained elsewhere
-- ABI exports: `storefrontAbi` / `plucoStorefrontAbi` (the full contract ABI, generated from the pluco-core artifact — see below), `voucherTuple`, plus the types in `src/types.ts`
+- Marketplace client (`createMarketplace(publicClient, walletClient, address)`): **guarded buy is the preferred path** — `buy({ listingId, maxPrice, expectedPaymentToken, value })` / `prepareBuy` call `buy(listingId, maxPrice, expectedPaymentToken)`, so a front-run price increase reverts `PriceAboveMax` and a payment-token change reverts `PaymentTokenMismatch` instead of settling at unseen terms (`expectedPaymentToken: zeroAddress` = ETH, `value` is the exact ETH price; ERC-20 listings send 0 and the contract pulls). The legacy unguarded `buy(listingId)` exists only as `buyUnguarded` / `prepareBuyUnguarded`. Also `list` / `updatePrice` / `cancel` / `acceptOffer` (+ encoders), `getListing` / `getOffer` / `getActiveListingId` / `creditsOf` / `getFeeBps` (cap 500) / `getOffers` (page ≤100) reads, and `delistedFromReceipt` / `soldFromReceipt` / `offerAcceptedFromReceipt` decoders. Note `Delisted` fires on **every** listing close — cancel, buy, `acceptOffer` closing the token's listing, re-listing — not only cancel; waited buy/acceptOffer results parse `sold`/`offerAccepted` + `delisted` from the receipt
+- Factory / registry / attestation clients: `createFactory` (`collectionsPage`, `collectionsByCreatorPage`, `create` / `createSimple` + encoders, `CollectionCreated` parsing; simple-launch defaults supply 200 and `FACTORY_DEFAULT_MAX_PER_WALLET` 10), `createRegistry` (`getCollection`, `page`, `register`, `setNameCategory`, `setMetadataURI`, permissionless `syncArtist` + encoders), `createAttestation` (`CLAIM_TYPEHASH`, `claimTypehash()`, latest `claimId` and chain/domain-scoped versioned `claimIdForNonce`, `claimDigest`, claim reads, `attest` + encoder)
+- Caps mirrored client-side (UTF-8 byte lengths, rejected before RPC): name ≤128, symbol ≤32, tokenURI ≤512, category ≤64, metadata/contract/evidence URI ≤512, voucher range length ≤1000, `invalidateVouchers` batch ≤256, page limit ≤100 — constants (`MAX_NAME_LENGTH`, `MAX_RANGE_SIZE`, …) and `validateName` / `validateTokenURI` / `validateEvidenceURI` / … helpers exported. Storefront `royaltyInfo` for unminted tokens returns `(zeroAddress, 0)`; `RangeReserved` carries the voucher `buyer` (`rangeReservedFromReceipt`, and waited `reserve` returns `rangeReserved`)
+- ABI exports: `storefrontAbi`, `marketplaceAbi`, `collectionAbi`, `factoryAbi`, `registryAbi`, `creatorAttestationAbi` (plus `pluco*` generated names; full ABIs generated from the pluco-core artifacts — see below), `voucherTuple`, plus the types in `src/types.ts`
 - Every write accepts `WriteOptions`: `{ simulate: true }` runs `eth_call` first so a reverting write throws before gas is spent, `{ waitForReceipt: true }` (or `{ confirmations: n }`) waits and returns the receipt on the result:
 
 ```ts
@@ -87,21 +90,21 @@ Voucher, mint-args and hash arguments are validated before use — unknown/typo'
 
 ## ABI generation
 
-`src/abi.generated.ts` is generated from the unified pluco-core build artifact (`out/PlucoStorefront.sol/PlucoStorefront.json`), never hand-edited. With a sibling `../pluco-core` checkout built via `forge build` (or `PLUCO_CORE_ARTIFACT=/path/to/PlucoStorefront.json`):
+`src/abi.generated.ts` is generated from the unified pluco-core build artifacts (`out/<Contract>.sol/<Contract>.json` for all six contracts, core `9a7c378`), never hand-edited. With a sibling `../pluco-core` checkout built via `forge build` (or `PLUCO_CORE_OUT=/path/to/pluco-core/out`; the legacy `PLUCO_CORE_ARTIFACT=/path/to/PlucoStorefront.json` also works):
 
 ```bash
 npm run generate:abi   # regenerate src/abi.generated.ts
 npm run check:abi      # fail if it has drifted from the core artifact
 ```
 
-`test/abi-drift.test.ts` enforces the same check inside the test suite whenever the core artifact is present.
+`test/abi-drift.test.ts` enforces the same check inside the test suite whenever the core artifacts are present. The generator asserts the 9a7c378 surface (guarded buy, `RangeReserved` buyer, removed marketplace errors, caps constants, `collectionsPage`, `setNameCategory`, `syncArtist`, public `CLAIM_TYPEHASH`) so a stale core build cannot regenerate an old ABI.
 
 ## Scripts
 
 - `npm run build` — ESM + CJS + `.d.ts`/`.d.cts` via tsup and `tsc`
 - `npm run lint` — oxlint
 - `npm run typecheck` — `tsc --noEmit` over `src`, `test` and the config files
-- `npm test` — vitest; the storefront suite runs against anvil at `ANVIL_RPC_URL` (default `http://127.0.0.1:8545`), deploying the real `PlucoStorefront` when the pluco-core artifact is present and the mock fixture otherwise
+- `npm test` — vitest; the storefront suite runs against anvil at `ANVIL_RPC_URL` (default `http://127.0.0.1:8545`), deploying the real `PlucoStorefront` when the pluco-core artifact is present and the mock fixture otherwise, plus a real registry/collection/marketplace guarded-buy flow when the core artifacts are present
 - `npm run test:package` — smoke test importing the built ESM and CJS bundles (run `npm run build` first)
 - `npm run test:coverage` — vitest with v8 coverage
 - `npm run test:unit` — vitest without the anvil storefront suite

@@ -1,7 +1,7 @@
 {
   "name": "@plucolabs/pluco-sdk",
-  "version": "0.3.4",
-  "description": "TypeScript SDK for the Pluco Storefront (pluco-core PlucoStorefront, EIP-712 domain PLUCOStorefront): typed viem reads and writes for reserve, mint-on-purchase, invalidateVouchers, credits, owner admin setters, fee/royalty quotes and royaltyInfo",
+  "version": "0.4.0",
+  "description": "TypeScript SDK for pluco-core 9a7c378: typed viem clients for the Storefront (voucher reserve/mint), Marketplace (guarded buy), Factory, Registry and Creator Attestation, all six contract ABIs, EIP-712 voucher hashing/signing, fee quotes and on-chain cap validation",
   "license": "MIT",
   "author": "vectolith",
   "type": "module",

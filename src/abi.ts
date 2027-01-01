@@ -1,14 +1,34 @@
-import { plucoStorefrontAbi } from "./abi.generated.js";
+import {
+  plucoCollectionAbi,
+  plucoCreatorAttestationAbi,
+  plucoFactoryAbi,
+  plucoMarketplaceAbi,
+  plucoRegistryAbi,
+  plucoStorefrontAbi,
+} from "./abi.generated.js";
 
-export { plucoStorefrontAbi };
+export {
+  plucoCollectionAbi,
+  plucoCreatorAttestationAbi,
+  plucoFactoryAbi,
+  plucoMarketplaceAbi,
+  plucoRegistryAbi,
+  plucoStorefrontAbi,
+};
 
 /**
- * Full PlucoStorefront ABI, generated from the unified pluco-core artifact
- * (`out/PlucoStorefront.sol/PlucoStorefront.json`) by
+ * Full pluco-core contract ABIs (core 9a7c378), generated from the forge
+ * artifacts (`out/<Contract>.sol/<Contract>.json`) by
  * `scripts/generate-abi.mjs`. Regenerate with `npm run generate:abi`;
- * `test/abi-drift.test.ts` fails when it drifts from a sibling core build.
+ * `test/abi-drift.test.ts` fails when they drift from a sibling core build.
+ * The `pluco*` names are the generated exports; the short names are aliases.
  */
 export const storefrontAbi = plucoStorefrontAbi;
+export const marketplaceAbi = plucoMarketplaceAbi;
+export const collectionAbi = plucoCollectionAbi;
+export const factoryAbi = plucoFactoryAbi;
+export const registryAbi = plucoRegistryAbi;
+export const creatorAttestationAbi = plucoCreatorAttestationAbi;
 
 /**
  * ERC-165 interface ids the PlucoStorefront answers `supportsInterface`

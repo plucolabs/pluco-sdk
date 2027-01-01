@@ -64,6 +64,7 @@ contract MockStorefront {
         uint256 indexed rangeId,
         bytes32 indexed voucherHash,
         address indexed creator,
+        address buyer,
         uint256 rangeStart,
         uint256 rangeEnd,
         uint256 price,
@@ -98,6 +99,9 @@ contract MockStorefront {
         uint256 maxSupply_,
         uint256 maxRangeSize_
     ) {
+        require(bytes(name_).length > 0 && bytes(name_).length <= 128, "name length");
+        require(bytes(symbol_).length > 0 && bytes(symbol_).length <= 32, "symbol length");
+        require(maxRangeSize_ > 0 && maxRangeSize_ <= 1000, "range size cap");
         name = name_;
         symbol = symbol_;
         owner = owner_;
@@ -167,7 +171,7 @@ contract MockStorefront {
         for (uint256 id = voucher.rangeStart; id <= voucher.rangeEnd; ++id) {
             tokenRange[id] = rangeId;
         }
-        emit RangeReserved(rangeId, voucherHash, voucher.creator, voucher.rangeStart, voucher.rangeEnd, voucher.price, voucher.expiresAt);
+        emit RangeReserved(rangeId, voucherHash, voucher.creator, voucher.buyer, voucher.rangeStart, voucher.rangeEnd, voucher.price, voucher.expiresAt);
     }
 
     function mintOnPurchase(uint256 rangeId, uint256 tokenId, string calldata tokenURI_) external payable returns (uint256) {
@@ -179,7 +183,7 @@ contract MockStorefront {
         require(tokenId >= range.start && tokenId <= range.end, "range");
         require(!mintedToken[tokenId], "minted");
         require(msg.value == range.price, "value");
-        require(bytes(tokenURI_).length > 0, "empty uri");
+        require(bytes(tokenURI_).length > 0 && bytes(tokenURI_).length <= 512, "uri length");
         mintedToken[tokenId] = true;
         _owners[tokenId] = msg.sender;
         _balances[msg.sender] += 1;
@@ -195,6 +199,7 @@ contract MockStorefront {
 
     function invalidateVouchers(bytes32[] calldata voucherHashes) external {
         require(msg.sender == owner, "owner");
+        require(voucherHashes.length <= 256, "batch too large");
         for (uint256 i = 0; i < voucherHashes.length; ++i) {
             invalidatedVouchers[voucherHashes[i]] = true;
             emit VoucherInvalidated(voucherHashes[i]);
@@ -221,8 +226,8 @@ contract MockStorefront {
     }
 
     function royaltyInfo(uint256 tokenId, uint256 salePrice) external view returns (address receiver, uint256 royaltyAmount) {
+        if (!mintedToken[tokenId]) return (address(0), 0);
         receiver = tokenCreator[tokenId];
-        if (receiver == address(0) && tokenRange[tokenId] != 0) receiver = ranges[tokenRange[tokenId]].creator;
         if (receiver == address(0)) receiver = owner;
         royaltyAmount = (salePrice * royaltyBps) / 10_000;
     }
@@ -289,6 +294,10 @@ contract MockStorefront {
         )
     {
         return (bytes1(0x0f), "PLUCOStorefront", "1", block.chainid, address(this), bytes32(0), new uint256[](0));
+    }
+
+    function renounceOwnership() external pure {
+        revert("renounce disabled");
     }
 
     function setVoucherSigner(address voucherSigner_) external {

@@ -14,7 +14,7 @@ import {
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { INTERFACE_IDS, createStorefront, hashVoucher, quoteFee, splitPrice, voucherDomain } from "../src/index.js";
+import { INTERFACE_IDS, collectionAbi, createMarketplace, createRegistry, createStorefront, hashVoucher, marketplaceAbi, quoteFee, registryAbi, splitPrice, voucherDomain } from "../src/index.js";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const RPC_URL = process.env.ANVIL_RPC_URL ?? "http://127.0.0.1:8545";
@@ -136,6 +136,15 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     // The range id is parsed from the receipt's RangeReserved log.
     expect(reserved.rangeId).toBe(1n);
     expect(storefront.rangeIdFromReceipt(reserved.receipt!)).toBe(1n);
+    // RangeReserved carries the voucher buyer (zero = open) since core 9a7c378.
+    expect(reserved.rangeReserved?.buyer).toBe("0x0000000000000000000000000000000000000000");
+    expect(reserved.rangeReserved?.creator).toBe(account.address);
+    expect(storefront.rangeReservedFromReceipt(reserved.receipt!)?.rangeStart).toBe(1n);
+    // royaltyInfo for an unminted token is (zero, 0), never a fallback receiver.
+    expect(await storefront.royaltyInfo(9n, parseEther("1"))).toEqual({
+      receiver: "0x0000000000000000000000000000000000000000",
+      royaltyAmount: 0n,
+    });
 
     const voucherHash = hashVoucher(voucher);
     expect(await storefront.getVoucherRange(voucherHash)).toBe(1n);
@@ -249,5 +258,119 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     expect(await storefront.getVoucherSigner()).toBe(treasuryAccount.address);
     // A non-owner cannot move the fee (simulate surfaces the revert).
     await expect(signerStorefront.setFeeBps(1, { simulate: true })).rejects.toThrow();
+  });
+});
+
+const CORE_OUT = resolve(CORE_ARTIFACT, "..", "..");
+function coreArtifact(name: string): { abi: any; bytecode: Hex } | undefined {
+  const path = resolve(CORE_OUT, `${name}.sol`, `${name}.json`);
+  if (!existsSync(path)) return undefined;
+  const artifact = JSON.parse(readFileSync(path, "utf8"));
+  return { abi: artifact.abi, bytecode: artifact.bytecode.object as Hex };
+}
+const hasCore = ["PlucoRegistry", "PlucoCollection", "PlucoMarketplace"].every((n) => coreArtifact(n));
+
+describe.skipIf(!hasCore)("PLUCO Marketplace guarded buy against local anvil (real pluco-core)", () => {
+  const seller = privateKeyToAccount(ANVIL_PK);
+  const buyer = privateKeyToAccount(SIGNER_PK);
+  const treasury = privateKeyToAccount(TREASURY_PK);
+  const publicClient = createPublicClient({ chain: anvil, transport: http(RPC_URL) });
+  const sellerWallet = createWalletClient({ chain: anvil, account: seller, transport: http(RPC_URL) });
+  const buyerWallet = createWalletClient({ chain: anvil, account: buyer, transport: http(RPC_URL) });
+
+  async function deploy(name: string, args: unknown[]): Promise<Address> {
+    const artifact = coreArtifact(name)!;
+    const hash = await sellerWallet.deployContract({ abi: artifact.abi, bytecode: artifact.bytecode, args } as never);
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    if (!receipt.contractAddress) throw new Error(`${name} deploy failed`);
+    return getAddress(receipt.contractAddress);
+  }
+
+  it("guarded buy settles at/below maxPrice, reverts above it, Delisted on buy and acceptOffer", async () => {
+    const registryAddress = await deploy("PlucoRegistry", [seller.address]);
+    const collectionAddress = await deploy("PlucoCollection", [
+      "Anvil Collection", "ANV", 10n, 0n, 0n, seller.address, seller.address, 500, treasury.address, 250,
+    ]);
+    const marketplaceAddress = await deploy("PlucoMarketplace", [
+      seller.address, registryAddress, treasury.address, 250,
+    ]);
+    const registry = createRegistry(publicClient, sellerWallet, registryAddress);
+    await registry.register(collectionAddress, "Anvil Collection", "test", "ipfs://meta", { waitForReceipt: true });
+    expect(await registry.isActive(collectionAddress)).toBe(true);
+    // Permissionless syncArtist keeps the live owner as artist.
+    await createRegistry(publicClient, buyerWallet, registryAddress).syncArtist(collectionAddress, {
+      waitForReceipt: true,
+    });
+    expect(await registry.artistOf(collectionAddress)).toBe(seller.address);
+
+    const collection = coreArtifact("PlucoCollection")!;
+    for (const uri of ["ipfs://one", "ipfs://two"]) {
+      const hash = await sellerWallet.writeContract({
+        address: collectionAddress, abi: collection.abi, functionName: "ownerMint",
+        args: [seller.address, uri],
+      } as never);
+      await publicClient.waitForTransactionReceipt({ hash });
+    }
+    const approveHash = await sellerWallet.writeContract({
+      address: collectionAddress, abi: collection.abi, functionName: "setApprovalForAll",
+      args: [marketplaceAddress, true],
+    } as never);
+    await publicClient.waitForTransactionReceipt({ hash: approveHash });
+
+    const sellerMarket = createMarketplace(publicClient, sellerWallet, marketplaceAddress);
+    const buyerMarket = createMarketplace(publicClient, buyerWallet, marketplaceAddress);
+    await sellerMarket.list(
+      { collection: collectionAddress, tokenId: 1n, price: parseEther("0.1") },
+      { simulate: true, waitForReceipt: true },
+    );
+    const listing = await buyerMarket.getListing(1n);
+    expect(listing.active).toBe(true);
+    expect(listing.price).toBe(parseEther("0.1"));
+    expect(await buyerMarket.getActiveListingId(collectionAddress, 1n)).toBe(1n);
+
+    // Guard: a maxPrice below the live price reverts PriceAboveMax in simulate.
+    await expect(
+      buyerMarket.buy(
+        { listingId: 1n, maxPrice: parseEther("0.09"), expectedPaymentToken: "0x0000000000000000000000000000000000000000", value: parseEther("0.09") },
+        { simulate: true },
+      ),
+    ).rejects.toThrow();
+    // Guard: wrong expected payment token reverts PaymentTokenMismatch.
+    await expect(
+      buyerMarket.buy(
+        { listingId: 1n, maxPrice: parseEther("0.1"), expectedPaymentToken: treasury.address },
+        { simulate: true },
+      ),
+    ).rejects.toThrow();
+
+    const bought = await buyerMarket.buy(
+      { listingId: 1n, maxPrice: parseEther("0.1"), expectedPaymentToken: "0x0000000000000000000000000000000000000000", value: parseEther("0.1") },
+      { simulate: true, waitForReceipt: true },
+    );
+    expect(bought.sold?.buyer).toBe(buyer.address);
+    expect(bought.sold?.price).toBe(parseEther("0.1"));
+    // Delisted fires on buy-close, not only on cancel.
+    expect(bought.delisted).toEqual([{ listingId: 1n }]);
+    expect((await buyerMarket.getListing(1n)).active).toBe(false);
+    const owner = await publicClient.readContract({
+      address: collectionAddress, abi: collectionAbi, functionName: "ownerOf", args: [1n],
+    });
+    expect(owner).toBe(buyer.address);
+
+    // acceptOffer also closes the token's active listing with Delisted.
+    await sellerMarket.list(
+      { collection: collectionAddress, tokenId: 2n, price: parseEther("0.2") },
+      { waitForReceipt: true },
+    );
+    const expiresAt = BigInt(Math.floor(Date.now() / 1000) + 86400);
+    const offerHash = await buyerWallet.writeContract({
+      address: marketplaceAddress, abi: marketplaceAbi, functionName: "makeOffer",
+      args: [collectionAddress, 2n, expiresAt], value: parseEther("0.15"),
+    } as never);
+    await publicClient.waitForTransactionReceipt({ hash: offerHash });
+    const accepted = await sellerMarket.acceptOffer(1n, { simulate: true, waitForReceipt: true });
+    expect(accepted.offerAccepted?.amount).toBe(parseEther("0.15"));
+    expect(accepted.delisted).toEqual([{ listingId: 2n }]);
+    expect(registryAbi.length).toBeGreaterThan(0);
   });
 });

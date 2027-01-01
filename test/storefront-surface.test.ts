@@ -76,8 +76,8 @@ function rangeReservedLog(rangeId: bigint, address: Address) {
     args: { rangeId, voucherHash: hashVoucher(voucher), creator: account.address },
   });
   const data = encodeAbiParameters(
-    [{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint64" }],
-    [voucher.rangeStart as bigint, voucher.rangeEnd as bigint, voucher.price as bigint, voucher.expiresAt as bigint],
+    [{ type: "address" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint64" }],
+    [voucher.buyer, voucher.rangeStart as bigint, voucher.rangeEnd as bigint, voucher.price as bigint, voucher.expiresAt as bigint],
   );
   return { address, topics, data } as unknown as TransactionReceipt["logs"][number];
 }

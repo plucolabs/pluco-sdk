@@ -17,10 +17,12 @@ import {
 import { storefrontAbi } from "./abi.js";
 import { PlucoSdkError, TransactionRevertedError } from "./errors.js";
 import { MAX_FEE_BPS, MAX_ROYALTY_BPS } from "./fees.js";
+import { MAX_INVALIDATE_BATCH, MAX_RANGE_SIZE, validateTokenURI } from "./limits.js";
 import type {
   Eip712Domain,
   MintOnPurchaseArgs,
   Range,
+  RangeReservedEvent,
   ReserveResult,
   RoyaltyInfo,
   TxResult,
@@ -49,7 +51,11 @@ export interface StorefrontClient {
   getTokenCreator(tokenId: bigint): Promise<Address>;
   /** Read withdrawable proceeds and fees for an account. */
   getCredits(account: Address): Promise<bigint>;
-  /** EIP-2981 royalty receiver and amount for a token sale price. */
+  /**
+   * EIP-2981 royalty receiver and amount for a token sale price. Unminted
+   * token ids return the zero address and 0 (core 9a7c378), never a
+   * creator/owner fallback.
+   */
   royaltyInfo(tokenId: bigint, salePrice: bigint): Promise<RoyaltyInfo>;
   /** Current protocol fee in bps (250 = 2.5% at deployment; owner-adjustable, cap 1000). */
   getFeeBps(): Promise<number>;
@@ -145,6 +151,8 @@ export interface StorefrontClient {
   setVoucherSigner(voucherSigner: Address, options?: WriteOptions): Promise<TxResult>;
   /** Range id from a reserve receipt's `RangeReserved` log, if present. */
   rangeIdFromReceipt(receipt: TransactionReceipt): bigint | undefined;
+  /** Full `RangeReserved` event (incl. voucher `buyer`) from a receipt, if present. */
+  rangeReservedFromReceipt(receipt: TransactionReceipt): RangeReservedEvent | undefined;
 }
 
 function assertAddress(value: string, name: string): Address {
@@ -237,16 +245,16 @@ function assertBytes4(value: string, name: string): Hex {
 }
 
 /**
- * Range id reserved by a `reserve` transaction, parsed from the receipt's
+ * Full `RangeReserved` event of a `reserve` transaction, parsed from the receipt's
  * `RangeReserved` log emitted by `storefrontAddress`. Returns `undefined`
  * when the receipt carries no such log (reverted, wrong contract, or a
  * different call) instead of guessing. Logs from other contracts in the
  * same receipt (e.g. a batched/multisig execution) are ignored.
  */
-export function rangeIdFromReceipt(
+export function rangeReservedFromReceipt(
   receipt: TransactionReceipt,
   storefrontAddress: Address,
-): bigint | undefined {
+): RangeReservedEvent | undefined {
   const storefront = assertAddress(storefrontAddress, "storefront");
   if (!receipt || typeof receipt !== "object" || !Array.isArray(receipt.logs)) {
     throw new PlucoSdkError("Invalid receipt: expected a transaction receipt with a logs array");
@@ -255,7 +263,26 @@ export function rangeIdFromReceipt(
     (log) => typeof log?.address === "string" && log.address.toLowerCase() === storefront.toLowerCase(),
   );
   const [event] = parseEventLogs({ abi: storefrontAbi, eventName: "RangeReserved", logs, strict: false });
-  return event?.args.rangeId;
+  if (!event) return undefined;
+  const args = event.args as unknown as RangeReservedEvent;
+  return {
+    rangeId: args.rangeId,
+    voucherHash: args.voucherHash,
+    creator: assertAddress(args.creator, "range creator"),
+    // Buyer restriction from the voucher (zero = open); non-indexed since 9a7c378.
+    buyer: assertAddress(args.buyer, "range buyer"),
+    rangeStart: args.rangeStart,
+    rangeEnd: args.rangeEnd,
+    price: args.price,
+    expiresAt: BigInt(args.expiresAt),
+  };
+}
+
+export function rangeIdFromReceipt(
+  receipt: TransactionReceipt,
+  storefrontAddress: Address,
+): bigint | undefined {
+  return rangeReservedFromReceipt(receipt, storefrontAddress)?.rangeId;
 }
 
 function assertWriteOptions(options?: WriteOptions): Required<Pick<WriteOptions, "simulate" | "waitForReceipt">> & {
@@ -551,11 +578,19 @@ export function createStorefront<
     },
 
     async getMaxRangeSize(): Promise<bigint> {
-      return (await pub.readContract({
+      const maxRangeSize = (await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "maxRangeSize",
       })) as bigint;
+      // Core 9a7c378 caps maxRangeSize at 1000 in the constructor; anything
+      // above means the address is not a current storefront.
+      if (maxRangeSize < 1n || maxRangeSize > BigInt(MAX_RANGE_SIZE)) {
+        throw new PlucoSdkError(
+          `Unexpected maxRangeSize ${maxRangeSize}: outside the storefront range 1..${MAX_RANGE_SIZE}`,
+        );
+      }
+      return maxRangeSize;
     },
 
     async isMinted(tokenId: bigint): Promise<boolean> {
@@ -704,10 +739,8 @@ export function createStorefront<
       const rangeId = assertPositiveUint(args.rangeId, "rangeId");
       const tokenId = assertPositiveUint(args.tokenId, "tokenId");
       const value = assertPositiveUint(args.value, "value");
-      const tokenURI = args.tokenURI;
-      if (typeof tokenURI !== "string" || tokenURI.length === 0 || /[\s\u0000-\u001f\u007f]/.test(tokenURI)) {
-        throw new PlucoSdkError("Invalid tokenURI: expected a non-empty URI without whitespace or control characters");
-      }
+      // Non-empty, no whitespace/control, ≤512 UTF-8 bytes (TokenURITooLong).
+      const tokenURI = validateTokenURI(args.tokenURI);
       return {
         data: encodeFunctionData({
           abi: storefrontAbi,
@@ -721,6 +754,11 @@ export function createStorefront<
     prepareInvalidateVouchers(voucherHashes: Hex[]): Hex {
       if (!Array.isArray(voucherHashes) || voucherHashes.length === 0) {
         throw new PlucoSdkError("Invalid voucherHashes: expected a non-empty array");
+      }
+      if (voucherHashes.length > MAX_INVALIDATE_BATCH) {
+        throw new PlucoSdkError(
+          `Invalid voucherHashes: ${voucherHashes.length} hashes exceeds the on-chain batch cap of ${MAX_INVALIDATE_BATCH}`,
+        );
       }
       const hashes = voucherHashes.map((hash, i) => assertBytes32(hash, `voucherHashes[${i}]`));
       const seen = new Set<string>();
@@ -786,8 +824,10 @@ export function createStorefront<
     async reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<ReserveResult> {
       const result = await write("reserve", [normalizeVoucher(voucher), assertSignature(signature)], undefined, options);
       if (!result.receipt) return result;
-      const rangeId = rangeIdFromReceipt(result.receipt, storefront);
-      return rangeId === undefined ? result : { ...result, rangeId };
+      const rangeReserved = rangeReservedFromReceipt(result.receipt, storefront);
+      return rangeReserved === undefined
+        ? result
+        : { ...result, rangeId: rangeReserved.rangeId, rangeReserved };
     },
 
     async mintOnPurchase(args: MintOnPurchaseArgs, options?: WriteOptions): Promise<TxResult> {
@@ -855,6 +895,10 @@ export function createStorefront<
 
     rangeIdFromReceipt(receipt: TransactionReceipt): bigint | undefined {
       return rangeIdFromReceipt(receipt, storefront);
+    },
+
+    rangeReservedFromReceipt(receipt: TransactionReceipt): RangeReservedEvent | undefined {
+      return rangeReservedFromReceipt(receipt, storefront);
     },
   };
 
