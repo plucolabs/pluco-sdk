@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4
+
+- Every address-returning read (`getRange` creator/buyer, `getTokenCreator`, `royaltyInfo` receiver, `getTreasury`, `getVoucherSigner`, `getOwner`, `ownerOf`, `getApproved`, `eip712Domain` verifying contract) now returns the EIP-55 checksummed form regardless of the case the transport decoded, so exact address comparisons hold everywhere (fixes CI anvil assertion). A malformed address from a hostile/wrong contract fails loudly with `PlucoSdkError`.
+
 ## 0.3.3
 
 - Owner admin surface completed: `setFeeBps` / `setRoyaltyBps` / `setTreasury` / `setVoucherSigner` writes plus `prepareSetFeeBps` / `prepareSetRoyaltyBps` / `prepareSetTreasury` / `prepareSetVoucherSigner` encoders, so every storefront-specific write is wrapped and encodable (generic ERC-721 transfer/approval and Ownable ownership calls remain plain viem against `storefrontAbi`). Above-cap bps (1000 fee / 2000 royalty) and zero treasury/signer addresses are rejected client-side. ABI unchanged, still aligned to pluco-core 8de1554 (`npm run check:abi`).

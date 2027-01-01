@@ -166,6 +166,32 @@ describe("completed read surface", () => {
     ]);
   });
 
+  it("returns every address read EIP-55 checksummed, even from lowercase decodes", async () => {
+    const lower = account.address.toLowerCase() as Address;
+    const { client } = fakeClients({
+      ranges: [`0x${"00".repeat(32)}`, lower, ZERO, 10n, 20n, 100n, 2000000000n],
+      tokenCreator: lower,
+      royaltyInfo: [lower, 75n],
+      treasury: lower,
+      voucherSigner: lower,
+      owner: lower,
+      ownerOf: lower,
+      getApproved: lower,
+      eip712Domain: ["0x0f", "PLUCOStorefront", "1", 8453n, STOREFRONT.toLowerCase(), `0x${"0".repeat(64)}`, []],
+    });
+    const range = await client.getRange(1n);
+    expect(range.creator).toBe(account.address);
+    expect(range.buyer).toBe(ZERO);
+    expect(await client.getTokenCreator(1n)).toBe(account.address);
+    expect((await client.royaltyInfo(1n, 1000n)).receiver).toBe(account.address);
+    expect(await client.getTreasury()).toBe(account.address);
+    expect(await client.getVoucherSigner()).toBe(account.address);
+    expect(await client.getOwner()).toBe(account.address);
+    expect(await client.ownerOf(1n)).toBe(account.address);
+    expect(await client.getApproved(1n)).toBe(account.address);
+    expect((await client.eip712Domain()).verifyingContract).toBe(STOREFRONT);
+  });
+
   it("rejects inputs that can only revert, before any RPC", async () => {
     const { client, reads } = fakeClients();
     await expect(client.balanceOf(ZERO)).rejects.toThrow(/owner address: must not be the zero address/);

@@ -7,6 +7,7 @@ import {
   createPublicClient,
   createWalletClient,
   defineChain,
+  getAddress,
   http,
   parseEther,
   type Address,
@@ -94,7 +95,8 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     const deployHash = await walletClient.deployContract({ abi, bytecode, args } as never);
     const receipt = await publicClient.waitForTransactionReceipt({ hash: deployHash });
     if (!receipt.contractAddress) throw new Error("deploy failed");
-    storefrontAddress = receipt.contractAddress;
+    // Receipt contractAddress may be lowercase; the SDK speaks checksummed.
+    storefrontAddress = getAddress(receipt.contractAddress);
     storefront = createStorefront(publicClient, walletClient, storefrontAddress);
     signerStorefront = createStorefront(publicClient, signerWallet, storefrontAddress);
     treasuryStorefront = createStorefront(publicClient, treasuryWallet, storefrontAddress);
@@ -141,7 +143,7 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     expect(await storefront.isNonceUsed(1n)).toBe(true);
 
     const range = await storefront.getRange(1n);
-    expect(range.creator.toLowerCase()).toBe(account.address.toLowerCase());
+    expect(range.creator).toBe(account.address);
     expect(range.start).toBe(1n);
     expect(range.end).toBe(3n);
     expect(range.price).toBe(parseEther("0.1"));
@@ -154,7 +156,7 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     expect(await storefront.getTokenCreator(1n)).toBe(account.address);
 
     const royalty = await storefront.royaltyInfo(1n, parseEther("1"));
-    expect(royalty.receiver.toLowerCase()).toBe(account.address.toLowerCase());
+    expect(royalty.receiver).toBe(account.address);
     expect(royalty.royaltyAmount).toBe(parseEther("0.075"));
 
     const secondVoucher = { ...voucher, rangeStart: 4n, rangeEnd: 5n, nonce: 2n };

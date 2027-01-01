@@ -384,7 +384,17 @@ export function createStorefront<
         args: [id],
       })) as readonly [Hex, Address, Address, bigint, bigint, bigint, bigint];
       const [voucherHash, creator, buyer, start, end, price, expiresAt] = result;
-      return { voucherHash, creator, buyer, start, end, price, expiresAt };
+      // Address reads are always returned EIP-55 checksummed, whatever case
+      // the transport/mock decoded them in, so callers can compare exactly.
+      return {
+        voucherHash,
+        creator: assertAddress(creator, "range creator"),
+        buyer: assertAddress(buyer, "range buyer"),
+        start,
+        end,
+        price,
+        expiresAt,
+      };
     },
 
     async getVoucherRange(voucherHash: Hex): Promise<bigint> {
@@ -436,12 +446,12 @@ export function createStorefront<
     },
 
     async getTokenCreator(tokenId: bigint): Promise<Address> {
-      return (await pub.readContract({
+      return assertAddress((await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "tokenCreator",
         args: [assertUint(tokenId, "tokenId")],
-      })) as Address;
+      })) as Address, "token creator");
     },
 
     async getCredits(account: Address): Promise<bigint> {
@@ -460,7 +470,7 @@ export function createStorefront<
         functionName: "royaltyInfo",
         args: [assertUint(tokenId, "tokenId"), assertUint(salePrice, "salePrice")],
       })) as readonly [Address, bigint];
-      return { receiver, royaltyAmount };
+      return { receiver: assertAddress(receiver, "royalty receiver"), royaltyAmount };
     },
 
     async getFeeBps(): Promise<number> {
@@ -493,27 +503,27 @@ export function createStorefront<
     },
 
     async getTreasury(): Promise<Address> {
-      return (await pub.readContract({
+      return assertAddress((await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "treasury",
-      })) as Address;
+      })) as Address, "treasury");
     },
 
     async getVoucherSigner(): Promise<Address> {
-      return (await pub.readContract({
+      return assertAddress((await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "voucherSigner",
-      })) as Address;
+      })) as Address, "voucher signer");
     },
 
     async getOwner(): Promise<Address> {
-      return (await pub.readContract({
+      return assertAddress((await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "owner",
-      })) as Address;
+      })) as Address, "owner");
     },
 
     async getTotalSupply(): Promise<bigint> {
@@ -577,21 +587,21 @@ export function createStorefront<
     },
 
     async ownerOf(tokenId: bigint): Promise<Address> {
-      return (await pub.readContract({
+      return assertAddress((await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "ownerOf",
         args: [assertPositiveUint(tokenId, "tokenId")],
-      })) as Address;
+      })) as Address, "token owner");
     },
 
     async getApproved(tokenId: bigint): Promise<Address> {
-      return (await pub.readContract({
+      return assertAddress((await pub.readContract({
         address: storefront,
         abi: storefrontAbi,
         functionName: "getApproved",
         args: [assertPositiveUint(tokenId, "tokenId")],
-      })) as Address;
+      })) as Address, "approved");
     },
 
     async isApprovedForAll(owner: Address, operator: Address): Promise<boolean> {
@@ -621,7 +631,15 @@ export function createStorefront<
       if (chainId <= 0n || chainId > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw new PlucoSdkError(`Unexpected eip712Domain chainId ${chainId}: not a safe positive integer`);
       }
-      return { fields, name, version, chainId: Number(chainId), verifyingContract, salt, extensions: [...extensions] };
+      return {
+        fields,
+        name,
+        version,
+        chainId: Number(chainId),
+        verifyingContract: assertAddress(verifyingContract, "verifying contract"),
+        salt,
+        extensions: [...extensions],
+      };
     },
 
     async getName(): Promise<string> {

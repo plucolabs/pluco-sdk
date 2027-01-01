@@ -1,6 +1,6 @@
 {
   "name": "@plucolabs/pluco-sdk",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "TypeScript SDK for the Pluco Storefront (pluco-core PlucoStorefront, EIP-712 domain PLUCOStorefront): typed viem reads and writes for reserve, mint-on-purchase, invalidateVouchers, credits, owner admin setters, fee/royalty quotes and royaltyInfo",
   "license": "MIT",
   "author": "vectolith",
