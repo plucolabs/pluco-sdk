@@ -17,8 +17,9 @@ import {
 import { storefrontAbi } from "./abi.js";
 import { PlucoSdkError, TransactionRevertedError } from "./errors.js";
 import { MAX_FEE_BPS, MAX_ROYALTY_BPS } from "./fees.js";
-import { MAX_INVALIDATE_BATCH, MAX_RANGE_SIZE, validateTokenURI } from "./limits.js";
+import { MAX_INVALIDATE_BATCH, MAX_RANGE_SIZE, validateContractURI, validateTokenURI } from "./limits.js";
 import type {
+  ContractURIUpdatedEvent,
   Eip712Domain,
   MintOnPurchaseArgs,
   Range,
@@ -53,7 +54,7 @@ export interface StorefrontClient {
   getCredits(account: Address): Promise<bigint>;
   /**
    * EIP-2981 royalty receiver and amount for a token sale price. Unminted
-   * token ids return the zero address and 0 (core 9a7c378), never a
+   * token ids return the zero address and 0 (core 81006f9), never a
    * creator/owner fallback.
    */
   royaltyInfo(tokenId: bigint, salePrice: bigint): Promise<RoyaltyInfo>;
@@ -95,6 +96,8 @@ export interface StorefrontClient {
   getName(): Promise<string>;
   /** ERC-721 collection symbol. */
   getSymbol(): Promise<string>;
+  /** Collection-level metadata URI (`contractURI()`, core 81006f9); empty when unset/cleared. */
+  getContractURI(): Promise<string>;
   /** EIP-712 domain separator of the storefront. */
   domainSeparator(): Promise<Hex>;
   /** Hash a voucher through the contract (cross-check for local `hashVoucher`). */
@@ -119,6 +122,8 @@ export interface StorefrontClient {
   prepareSetTreasury(treasury: Address): Hex;
   /** Encode calldata for owner-only `setVoucherSigner`; zero address rejected client-side. */
   prepareSetVoucherSigner(voucherSigner: Address): Hex;
+  /** Encode calldata for owner-only `setContractURI`; >512 UTF-8 bytes rejected client-side (empty clears). */
+  prepareSetContractURI(uri: string): Hex;
   /**
    * Send a `reserve` transaction and return its hash (and receipt if
    * requested). With a receipt, `rangeId` is parsed from the
@@ -149,10 +154,14 @@ export interface StorefrontClient {
    * Vouchers signed by the previous signer stop verifying immediately.
    */
   setVoucherSigner(voucherSigner: Address, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: set the collection-level metadata URI (empty clears; cap 512 UTF-8 bytes). */
+  setContractURI(uri: string, options?: WriteOptions): Promise<TxResult>;
   /** Range id from a reserve receipt's `RangeReserved` log, if present. */
   rangeIdFromReceipt(receipt: TransactionReceipt): bigint | undefined;
   /** Full `RangeReserved` event (incl. voucher `buyer`) from a receipt, if present. */
   rangeReservedFromReceipt(receipt: TransactionReceipt): RangeReservedEvent | undefined;
+  /** `ContractURIUpdated` event from a receipt, if present. */
+  contractURIUpdatedFromReceipt(receipt: TransactionReceipt): ContractURIUpdatedEvent | undefined;
 }
 
 function assertAddress(value: string, name: string): Address {
@@ -269,13 +278,30 @@ export function rangeReservedFromReceipt(
     rangeId: args.rangeId,
     voucherHash: args.voucherHash,
     creator: assertAddress(args.creator, "range creator"),
-    // Buyer restriction from the voucher (zero = open); non-indexed since 9a7c378.
+    // Buyer restriction from the voucher (zero = open); non-indexed since core 9a7c378.
     buyer: assertAddress(args.buyer, "range buyer"),
     rangeStart: args.rangeStart,
     rangeEnd: args.rangeEnd,
     price: args.price,
     expiresAt: BigInt(args.expiresAt),
   };
+}
+
+/** `ContractURIUpdated` event emitted by `storefrontAddress` in a receipt, if any. */
+export function contractURIUpdatedFromReceipt(
+  receipt: TransactionReceipt,
+  storefrontAddress: Address,
+): ContractURIUpdatedEvent | undefined {
+  const storefront = assertAddress(storefrontAddress, "storefront");
+  if (!receipt || typeof receipt !== "object" || !Array.isArray(receipt.logs)) {
+    throw new PlucoSdkError("Invalid receipt: expected a transaction receipt with a logs array");
+  }
+  const logs = receipt.logs.filter(
+    (log) => typeof log?.address === "string" && log.address.toLowerCase() === storefront.toLowerCase(),
+  );
+  const [event] = parseEventLogs({ abi: storefrontAbi, eventName: "ContractURIUpdated", logs, strict: false });
+  if (!event) return undefined;
+  return { uri: (event.args as unknown as ContractURIUpdatedEvent).uri };
 }
 
 export function rangeIdFromReceipt(
@@ -368,7 +394,8 @@ export function createStorefront<
       | "setFeeBps"
       | "setRoyaltyBps"
       | "setTreasury"
-      | "setVoucherSigner",
+      | "setVoucherSigner"
+      | "setContractURI",
     args: readonly unknown[],
     value: bigint | undefined,
     options?: WriteOptions,
@@ -583,7 +610,7 @@ export function createStorefront<
         abi: storefrontAbi,
         functionName: "maxRangeSize",
       })) as bigint;
-      // Core 9a7c378 caps maxRangeSize at 1000 in the constructor; anything
+      // Core 81006f9 caps maxRangeSize at 1000 in the constructor; anything
       // above means the address is not a current storefront.
       if (maxRangeSize < 1n || maxRangeSize > BigInt(MAX_RANGE_SIZE)) {
         throw new PlucoSdkError(
@@ -690,6 +717,14 @@ export function createStorefront<
         address: storefront,
         abi: storefrontAbi,
         functionName: "symbol",
+      })) as string;
+    },
+
+    async getContractURI(): Promise<string> {
+      return (await pub.readContract({
+        address: storefront,
+        abi: storefrontAbi,
+        functionName: "contractURI",
       })) as string;
     },
 
@@ -821,6 +856,14 @@ export function createStorefront<
       });
     },
 
+    prepareSetContractURI(uri: string): Hex {
+      return encodeFunctionData({
+        abi: storefrontAbi,
+        functionName: "setContractURI",
+        args: [validateContractURI(uri)],
+      });
+    },
+
     async reserve(voucher: Voucher, signature: Hex, options?: WriteOptions): Promise<ReserveResult> {
       const result = await write("reserve", [normalizeVoucher(voucher), assertSignature(signature)], undefined, options);
       if (!result.receipt) return result;
@@ -893,12 +936,21 @@ export function createStorefront<
       return write("setVoucherSigner", [assertNonZeroAddress(voucherSigner, "voucherSigner")], undefined, options);
     },
 
+    async setContractURI(uri: string, options?: WriteOptions): Promise<TxResult> {
+      client.prepareSetContractURI(uri);
+      return write("setContractURI", [validateContractURI(uri)], undefined, options);
+    },
+
     rangeIdFromReceipt(receipt: TransactionReceipt): bigint | undefined {
       return rangeIdFromReceipt(receipt, storefront);
     },
 
     rangeReservedFromReceipt(receipt: TransactionReceipt): RangeReservedEvent | undefined {
       return rangeReservedFromReceipt(receipt, storefront);
+    },
+
+    contractURIUpdatedFromReceipt(receipt: TransactionReceipt): ContractURIUpdatedEvent | undefined {
+      return contractURIUpdatedFromReceipt(receipt, storefront);
     },
   };
 

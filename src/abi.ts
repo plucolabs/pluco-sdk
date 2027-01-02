@@ -17,7 +17,7 @@ export {
 };
 
 /**
- * Full pluco-core contract ABIs (core 9a7c378), generated from the forge
+ * Full pluco-core contract ABIs (core 81006f9), generated from the forge
  * artifacts (`out/<Contract>.sol/<Contract>.json`) by
  * `scripts/generate-abi.mjs`. Regenerate with `npm run generate:abi`;
  * `test/abi-drift.test.ts` fails when they drift from a sibling core build.

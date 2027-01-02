@@ -1,7 +1,7 @@
 import { PlucoSdkError } from "./errors.js";
 
 /**
- * On-chain caps from pluco-core 9a7c378, mirrored client-side so inputs that
+ * On-chain caps from pluco-core 81006f9, mirrored client-side so inputs that
  * can only revert (`NameTooLong`, `TokenURITooLong`, `BatchTooLarge`,
  * `PageTooLarge`, …) are rejected before any RPC. String caps are UTF-8
  * **byte** lengths, exactly like Solidity `bytes(s).length` — a 65-character
@@ -18,7 +18,7 @@ export const MAX_TOKEN_URI_LENGTH = 512;
 export const MAX_CATEGORY_LENGTH = 64;
 /** `MAX_METADATA_URI_LENGTH` on PlucoRegistry (factory enforces the same 512). */
 export const MAX_METADATA_URI_LENGTH = 512;
-/** `MAX_CONTRACT_URI_LENGTH` on PlucoCollection. */
+/** `MAX_CONTRACT_URI_LENGTH` on PlucoCollection; storefront `setContractURI` enforces the same 512. */
 export const MAX_CONTRACT_URI_LENGTH = 512;
 /** `MAX_PROVENANCE_LENGTH` on PlucoCollection. */
 export const MAX_PROVENANCE_LENGTH = 512;
@@ -87,7 +87,7 @@ export function validateMetadataURI(metadataURI: string): string {
   return assertCappedString(metadataURI, "metadataURI", MAX_METADATA_URI_LENGTH, { allowEmpty: true, uri: true });
 }
 
-/** Collection contract URI: may be empty (clears it), ≤512 UTF-8 bytes. */
+/** Collection/storefront contract URI: may be empty (clears it), ≤512 UTF-8 bytes. */
 export function validateContractURI(uri: string): string {
   return assertCappedString(uri, "contractURI", MAX_CONTRACT_URI_LENGTH, { allowEmpty: true, uri: true });
 }

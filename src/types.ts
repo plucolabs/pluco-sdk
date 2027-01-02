@@ -37,6 +37,22 @@ export interface Range {
   expiresAt: bigint;
 }
 
+/** `ContractURIUpdated` event args (storefront, core 81006f9). Empty `uri` = cleared. */
+export interface ContractURIUpdatedEvent {
+  uri: string;
+}
+
+/**
+ * `CollectionNameCategoryUpdated` event args (registry, core 81006f9).
+ * `setNameCategory` emits this plus the existing `CollectionMetadataUpdated`
+ * refresh signal, so indexers can update name/category without a re-read.
+ */
+export interface CollectionNameCategoryUpdatedEvent {
+  collection: Address;
+  name: string;
+  category: string;
+}
+
 export interface RoyaltyInfo {
   receiver: Address;
   royaltyAmount: bigint;
@@ -207,7 +223,9 @@ export interface BuyResult extends TxResult {
  * `paymentToken`, the contract pulls exactly `amount` (approve first).
  * `expiresAt` is a unix timestamp (uint64) and must be in the future —
  * the contract reverts `InvalidExpiry` otherwise. Offering on a token you
- * own reverts `NotOwnerOfToken`; the collection must be registry-active.
+ * own — or on a nonexistent (zero-owner) token — reverts
+ * `NotOwnerOfToken` instead of escrowing against an unsettleable id
+ * (core 81006f9); the collection must be registry-active.
  */
 export interface MakeOfferArgs {
   collection: Address;

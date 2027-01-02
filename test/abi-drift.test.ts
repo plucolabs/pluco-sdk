@@ -21,7 +21,7 @@ import {
 } from "../src/index.js";
 
 /**
- * Drift guard against the unified pluco-core build (core 9a7c378). Runs when
+ * Drift guard against the unified pluco-core build (core 81006f9). Runs when
  * a sibling pluco-core checkout has been built (`forge build`); skipped in a
  * standalone SDK checkout/CI where the artifacts do not exist. Override the
  * location with PLUCO_CORE_OUT (the core out/ directory) or the legacy
@@ -54,7 +54,7 @@ function signatures(abi: readonly { type: string; name?: string; inputs?: readon
     .sort();
 }
 
-describe("generated ABIs (core 9a7c378)", () => {
+describe("generated ABIs (core 81006f9)", () => {
   it("exposes the unified domain and alias exports", () => {
     expect(STOREFRONT_NAME).toBe("PLUCOStorefront");
     expect(STOREFRONT_VERSION).toBe("1");
@@ -76,6 +76,7 @@ describe("generated ABIs (core 9a7c378)", () => {
       "EmptyTokenURI", "NameTooLong", "SymbolTooLong", "TokenURITooLong",
       "RenounceDisabled", "BatchTooLarge", "renounceOwnership",
       "feeBps", "royaltyBps", "treasury", "voucherSigner", "maxSupply", "maxRangeSize",
+      "contractURI", "setContractURI", "ContractURIUpdated", "ContractURITooLong",
     ]) {
       expect(entryNames.has(name), `missing storefront ABI entry ${name}`).toBe(true);
     }
@@ -111,6 +112,7 @@ describe("generated ABIs (core 9a7c378)", () => {
     for (const name of [
       "MAX_NAME_LENGTH", "MAX_SYMBOL_LENGTH", "MAX_TOKEN_URI_LENGTH",
       "NameTooLong", "SymbolTooLong", "TokenURITooLong", "RenounceDisabled", "renounceOwnership",
+      "royaltyReceiver", "royaltyBps", "InvalidRoyaltyReceiver",
     ]) {
       expect(collection.has(name), `missing collection ABI entry ${name}`).toBe(true);
     }
@@ -119,7 +121,7 @@ describe("generated ABIs (core 9a7c378)", () => {
       expect(factory.has(name), `missing factory ABI entry ${name}`).toBe(true);
     }
     const registry = names(registryAbi);
-    for (const name of ["setNameCategory", "syncArtist", "MAX_NAME_LENGTH", "RenounceDisabled"]) {
+    for (const name of ["setNameCategory", "syncArtist", "MAX_NAME_LENGTH", "RenounceDisabled", "CollectionNameCategoryUpdated"]) {
       expect(registry.has(name), `missing registry ABI entry ${name}`).toBe(true);
     }
     const attestation = names(creatorAttestationAbi);

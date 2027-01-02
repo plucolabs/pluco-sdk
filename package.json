@@ -1,7 +1,7 @@
 {
   "name": "@plucolabs/pluco-sdk",
-  "version": "0.4.1",
-  "description": "TypeScript SDK for pluco-core 9a7c378: typed viem clients for the Storefront (voucher reserve/mint), Marketplace (guarded buy, offers, credits), Factory, Registry and Creator Attestation, all six contract ABIs, EIP-712 voucher hashing/signing, fee quotes and on-chain cap validation",
+  "version": "0.4.2",
+  "description": "TypeScript SDK for pluco-core 81006f9: typed viem clients for the Storefront (voucher reserve/mint), Marketplace (guarded buy, offers, credits), Factory, Registry and Creator Attestation, all six contract ABIs, EIP-712 voucher hashing/signing, fee quotes and on-chain cap validation",
   "license": "MIT",
   "author": "vectolith",
   "type": "module",

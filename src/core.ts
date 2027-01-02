@@ -43,6 +43,7 @@ import {
 import type {
   ClaimAuthorization,
   CollectionCreatedEvent,
+  CollectionNameCategoryUpdatedEvent,
   CreateCollectionParams,
   CreateResult,
   CreateSimpleParams,
@@ -53,10 +54,15 @@ import type {
 } from "./types.js";
 
 /**
- * Lean typed clients for the remaining pluco-core 9a7c378 contracts:
+ * Lean typed clients for the remaining pluco-core 81006f9 contracts:
  * factory, registry and creator attestation. (Collections are per-creator
  * deployments; use `collectionAbi` with viem plus the `validate*` cap
- * helpers.) `renounceOwnership()` reverts `RenounceDisabled` on factory,
+ * helpers — core 81006f9 adds `royaltyReceiver()`/`royaltyBps()` getters,
+ * `royaltyInfo` returns `(zeroAddress, 0)` for unminted ids and never
+ * overflows on huge sale prices, and `setDefaultRoyalty(zeroAddress, 0)`
+ * clears the royalty while a zero receiver with non-zero bps reverts
+ * `InvalidRoyaltyReceiver`.) `renounceOwnership()` reverts
+ * `RenounceDisabled` on factory,
  * registry, collection, storefront and marketplace alike and is
  * deliberately not wrapped anywhere.
  */
@@ -251,7 +257,11 @@ export interface RegistryClient {
   prepareSetRegistrar(registrar: Address, authorized: boolean): Hex;
   /** Register a collection the caller owns. */
   register(collection: Address, name: string, category: string, metadataURI: string, options?: WriteOptions): Promise<TxResult>;
-  /** Correct name/category (live artist or registry owner). */
+  /**
+   * Correct name/category (live artist or registry owner). Emits
+   * `CollectionNameCategoryUpdated` plus `CollectionMetadataUpdated`
+   * (core 81006f9).
+   */
   setNameCategory(collection: Address, name: string, category: string, options?: WriteOptions): Promise<TxResult>;
   /** Update metadata URI (live artist or registry owner). */
   setMetadataURI(collection: Address, metadataURI: string, options?: WriteOptions): Promise<TxResult>;
@@ -275,6 +285,10 @@ export interface RegistryClient {
   forceDelist(collection: Address, options?: WriteOptions): Promise<TxResult>;
   /** Owner-only: authorize/deauthorize a registrar. */
   setRegistrar(registrar: Address, authorized: boolean, options?: WriteOptions): Promise<TxResult>;
+  /** `CollectionNameCategoryUpdated` event from a receipt, if present. */
+  collectionNameCategoryUpdatedFromReceipt(
+    receipt: TransactionReceipt,
+  ): CollectionNameCategoryUpdatedEvent | undefined;
 }
 
 function assertBoolean(value: boolean, name: string): boolean {
@@ -292,6 +306,27 @@ function normalizeRegistryRecord(raw: RegistryCollection): RegistryCollection {
     registeredAt: BigInt(raw.registeredAt),
     active: raw.active,
   };
+}
+
+/** `CollectionNameCategoryUpdated` event emitted by `registryAddress` in a receipt, if any. */
+export function collectionNameCategoryUpdatedFromReceipt(
+  receipt: TransactionReceipt,
+  registryAddress: Address,
+): CollectionNameCategoryUpdatedEvent | undefined {
+  const [event] = eventsFromReceipt<CollectionNameCategoryUpdatedEvent>(
+    registryAbi,
+    "CollectionNameCategoryUpdated",
+    receipt,
+    registryAddress,
+    "registry",
+  );
+  return (
+    event && {
+      collection: assertAddress(event.collection, "collection"),
+      name: event.name,
+      category: event.category,
+    }
+  );
 }
 
 export function createRegistry<
@@ -445,6 +480,8 @@ export function createRegistry<
         options,
       );
     },
+    collectionNameCategoryUpdatedFromReceipt: (receipt) =>
+      collectionNameCategoryUpdatedFromReceipt(receipt, clients.address),
   };
   return client;
 }
@@ -459,7 +496,7 @@ export const ATTESTATION_VERSION = "1";
 export const COLLECTION_WIDE = 2n ** 256n - 1n;
 /**
  * keccak256 of the canonical CreatorClaim type string; matches the public
- * `PlucoCreatorAttestation.CLAIM_TYPEHASH` getter (core 9a7c378).
+ * `PlucoCreatorAttestation.CLAIM_TYPEHASH` getter (core 81006f9).
  */
 export const CLAIM_TYPEHASH = keccak256(
   toHex(

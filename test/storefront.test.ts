@@ -256,6 +256,16 @@ describe("PLUCO Storefront SDK against local anvil", () => {
     expect(await storefront.getTreasury()).toBe(signerAccount.address);
     await storefront.setVoucherSigner(treasuryAccount.address, { waitForReceipt: true });
     expect(await storefront.getVoucherSigner()).toBe(treasuryAccount.address);
+    // Collection-level contractURI (core 81006f9): unset, set, clear.
+    expect(await storefront.getContractURI()).toBe("");
+    const uriResult = await storefront.setContractURI("ipfs://collection", { simulate: true, waitForReceipt: true });
+    expect(await storefront.getContractURI()).toBe("ipfs://collection");
+    expect(uriResult.receipt && storefront.contractURIUpdatedFromReceipt(uriResult.receipt)).toEqual({
+      uri: "ipfs://collection",
+    });
+    await expect(signerStorefront.setContractURI("ipfs://nope", { simulate: true })).rejects.toThrow();
+    await storefront.setContractURI("", { waitForReceipt: true });
+    expect(await storefront.getContractURI()).toBe("");
     // A non-owner cannot move the fee (simulate surfaces the revert).
     await expect(signerStorefront.setFeeBps(1, { simulate: true })).rejects.toThrow();
   });

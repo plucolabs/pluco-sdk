@@ -46,7 +46,7 @@ import type {
 } from "./types.js";
 
 /**
- * Typed client bound to one deployed PlucoMarketplace (core 9a7c378).
+ * Typed client bound to one deployed PlucoMarketplace (core 81006f9).
  *
  * Buying: prefer the guarded {@link MarketplaceClient.buy} /
  * {@link MarketplaceClient.prepareBuy} — they call

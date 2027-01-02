@@ -11,6 +11,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import {
   INTERFACE_IDS,
   PlucoSdkError,
+  contractURIUpdatedFromReceipt,
   createStorefront,
   hashVoucher,
   rangeIdFromReceipt,
@@ -102,6 +103,12 @@ describe("admin setters and encoders", () => {
       functionName: "setVoucherSigner",
       args: [OTHER],
     });
+    expect(decodeFunctionData({ abi: storefrontAbi, data: client.prepareSetContractURI("ipfs://collection") })).toEqual({
+      functionName: "setContractURI",
+      args: ["ipfs://collection"],
+    });
+    // Empty clears the contract URI on-chain.
+    expect(decodeFunctionData({ abi: storefrontAbi, data: client.prepareSetContractURI("") }).args).toEqual([""]);
   });
 
   it("rejects above-cap bps and zero addresses before any RPC", async () => {
@@ -114,6 +121,9 @@ describe("admin setters and encoders", () => {
     expect(() => client.prepareSetVoucherSigner("0xbad" as Address)).toThrow(/voucherSigner address/);
     await expect(client.setFeeBps(1_001)).rejects.toThrow(/feeBps/);
     await expect(client.setTreasury(ZERO)).rejects.toThrow(/treasury/);
+    expect(() => client.prepareSetContractURI("x".repeat(513))).toThrow(/contractURI.*512/);
+    expect(() => client.prepareSetContractURI("ipfs://a b")).toThrow(/contractURI/);
+    await expect(client.setContractURI("x".repeat(513))).rejects.toThrow(/contractURI.*512/);
     expect(writes).toEqual([]);
   });
 
@@ -123,11 +133,13 @@ describe("admin setters and encoders", () => {
     await client.setRoyaltyBps(800n);
     await client.setTreasury(OTHER);
     await client.setVoucherSigner(OTHER);
+    await client.setContractURI("ipfs://collection");
     expect(writes.map((w) => [w.functionName, w.args])).toEqual([
       ["setFeeBps", [300n]],
       ["setRoyaltyBps", [800n]],
       ["setTreasury", [OTHER]],
       ["setVoucherSigner", [OTHER]],
+      ["setContractURI", ["ipfs://collection"]],
     ]);
   });
 });
@@ -250,6 +262,36 @@ describe("rangeIdFromReceipt", () => {
     const unwaited = await client.reserve(voucher, signature);
     expect(unwaited.rangeId).toBeUndefined();
     expect(unwaited.receipt).toBeUndefined();
+  });
+});
+
+function contractURILog(address: Address, uri: string) {
+  return {
+    address,
+    topics: encodeEventTopics({ abi: storefrontAbi, eventName: "ContractURIUpdated" }),
+    data: encodeAbiParameters([{ type: "string" }], [uri]),
+  } as unknown as TransactionReceipt["logs"][number];
+}
+
+describe("contractURI (core 81006f9)", () => {
+  it("reads contractURI through the ABI name", async () => {
+    const { client, reads } = fakeClients({ contractURI: "ipfs://collection" });
+    expect(await client.getContractURI()).toBe("ipfs://collection");
+    expect(reads.map((r) => r.functionName)).toEqual(["contractURI"]);
+  });
+
+  it("parses ContractURIUpdated from a receipt and ignores other contracts", () => {
+    const receipt = {
+      logs: [contractURILog(OTHER, "ipfs://foreign"), contractURILog(STOREFRONT, "ipfs://collection")],
+    } as unknown as TransactionReceipt;
+    expect(contractURIUpdatedFromReceipt(receipt, STOREFRONT)).toEqual({ uri: "ipfs://collection" });
+    const { client } = fakeClients();
+    expect(client.contractURIUpdatedFromReceipt(receipt)).toEqual({ uri: "ipfs://collection" });
+    expect(
+      contractURIUpdatedFromReceipt({ logs: [] } as unknown as TransactionReceipt, STOREFRONT),
+    ).toBeUndefined();
+    expect(() => contractURIUpdatedFromReceipt(null as never, STOREFRONT)).toThrow(/receipt/);
+    expect(() => contractURIUpdatedFromReceipt(receipt, "0xbad" as Address)).toThrow(/storefront address/);
   });
 });
 

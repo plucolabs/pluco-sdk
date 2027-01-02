@@ -21,6 +21,7 @@ import {
   MAX_SYMBOL_LENGTH,
   MAX_TOKEN_URI_LENGTH,
   collectionCreatedFromReceipt,
+  collectionNameCategoryUpdatedFromReceipt,
   createAttestation,
   createFactory,
   createRegistry,
@@ -81,7 +82,7 @@ function fakeClients(readResults: Record<string, unknown> = {}) {
   return { publicClient: publicClient as never, walletClient: walletClient as never, reads, writes, receipt };
 }
 
-describe("caps mirrored client-side (core 9a7c378)", () => {
+describe("caps mirrored client-side (core 81006f9)", () => {
   it("exports the on-chain cap values", () => {
     expect(MAX_NAME_LENGTH).toBe(128);
     expect(MAX_SYMBOL_LENGTH).toBe(32);
@@ -275,6 +276,28 @@ describe("registry client", () => {
     ]);
     await expect(registry.setNameCategory(OTHER, "n".repeat(129), "art")).rejects.toThrow(/name/);
     expect(fakes.writes).toHaveLength(4);
+  });
+
+  it("parses CollectionNameCategoryUpdated from a receipt and ignores other contracts", () => {
+    const fakes = fakeClients();
+    const registry = createRegistry(fakes.publicClient, fakes.walletClient, CONTRACT);
+    const log = (address: Address) => ({
+      address,
+      topics: encodeEventTopics({
+        abi: registryAbi, eventName: "CollectionNameCategoryUpdated", args: { collection: OTHER },
+      }),
+      data: encodeAbiParameters([{ type: "string" }, { type: "string" }], ["New Name", "art"]),
+    }) as unknown as TransactionReceipt["logs"][number];
+    const receipt = { logs: [log(OTHER), log(CONTRACT)] } as unknown as TransactionReceipt;
+    const expected = { collection: OTHER, name: "New Name", category: "art" };
+    expect(registry.collectionNameCategoryUpdatedFromReceipt(receipt)).toEqual(expected);
+    expect(collectionNameCategoryUpdatedFromReceipt(receipt, CONTRACT)).toEqual(expected);
+    expect(
+      collectionNameCategoryUpdatedFromReceipt({ logs: [log(OTHER)] } as unknown as TransactionReceipt, CONTRACT),
+    ).toBeUndefined();
+    expect(
+      collectionNameCategoryUpdatedFromReceipt({ logs: [] } as unknown as TransactionReceipt, CONTRACT),
+    ).toBeUndefined();
   });
 });
 

@@ -54,6 +54,7 @@ contract MockStorefront {
     mapping(uint256 => uint256) public tokenRange;
     mapping(uint256 => address) public tokenCreator;
     mapping(uint256 => bool) public mintedToken;
+    string internal _contractURI;
     mapping(uint256 => string) internal _tokenURIs;
     mapping(uint256 => address) internal _owners;
     mapping(address => uint256) internal _balances;
@@ -87,6 +88,7 @@ contract MockStorefront {
     event RoyaltySet(uint96 royaltyBps);
     event Withdrawn(address indexed account, uint256 amount);
     event WithdrawnTo(address indexed account, address indexed recipient, uint256 amount);
+    event ContractURIUpdated(string uri);
 
     constructor(
         string memory name_,
@@ -326,6 +328,17 @@ contract MockStorefront {
         require(royaltyBps_ <= 2_000, "royalty too high");
         royaltyBps = royaltyBps_;
         emit RoyaltySet(royaltyBps_);
+    }
+
+    function contractURI() external view returns (string memory) {
+        return _contractURI;
+    }
+
+    function setContractURI(string calldata uri) external {
+        require(msg.sender == owner, "owner");
+        require(bytes(uri).length <= 512, "contract uri too long");
+        _contractURI = uri;
+        emit ContractURIUpdated(uri);
     }
 
 }
