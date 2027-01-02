@@ -241,6 +241,14 @@ export interface RegistryClient {
   prepareSetMetadataURI(collection: Address, metadataURI: string): Hex;
   /** Encode permissionless `syncArtist(collection)`. */
   prepareSyncArtist(collection: Address): Hex;
+  /** Encode `registerFor(collection, artist, …)` (registrar/owner; caps validated). */
+  prepareRegisterFor(collection: Address, artist: Address, name: string, category: string, metadataURI: string): Hex;
+  /** Encode `setActive(collection, active)` (live artist or registry owner). */
+  prepareSetActive(collection: Address, active: boolean): Hex;
+  /** Encode owner-only `forceDelist(collection)`. */
+  prepareForceDelist(collection: Address): Hex;
+  /** Encode owner-only `setRegistrar(registrar, authorized)`. */
+  prepareSetRegistrar(registrar: Address, authorized: boolean): Hex;
   /** Register a collection the caller owns. */
   register(collection: Address, name: string, category: string, metadataURI: string, options?: WriteOptions): Promise<TxResult>;
   /** Correct name/category (live artist or registry owner). */
@@ -252,6 +260,26 @@ export interface RegistryClient {
    * `owner()` after an ownership change. Anyone may call it.
    */
   syncArtist(collection: Address, options?: WriteOptions): Promise<TxResult>;
+  /** Register a collection for an artist (authorized registrar or registry owner). */
+  registerFor(
+    collection: Address,
+    artist: Address,
+    name: string,
+    category: string,
+    metadataURI: string,
+    options?: WriteOptions,
+  ): Promise<TxResult>;
+  /** Activate/deactivate a registered collection (live artist or registry owner). */
+  setActive(collection: Address, active: boolean, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: force a collection inactive. */
+  forceDelist(collection: Address, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: authorize/deauthorize a registrar. */
+  setRegistrar(registrar: Address, authorized: boolean, options?: WriteOptions): Promise<TxResult>;
+}
+
+function assertBoolean(value: boolean, name: string): boolean {
+  if (typeof value !== "boolean") throw new PlucoSdkError(`Invalid ${name}: expected a boolean`);
+  return value;
 }
 
 function normalizeRegistryRecord(raw: RegistryCollection): RegistryCollection {
@@ -343,6 +371,40 @@ export function createRegistry<
         args: [assertNonZeroAddress(collection, "collection")],
       });
     },
+    prepareRegisterFor(collection, artist, name, category, metadataURI) {
+      return encodeFunctionData({
+        abi: registryAbi,
+        functionName: "registerFor",
+        args: [
+          assertNonZeroAddress(collection, "collection"),
+          assertNonZeroAddress(artist, "artist"),
+          validateName(name),
+          validateCategory(category),
+          validateMetadataURI(metadataURI),
+        ],
+      });
+    },
+    prepareSetActive(collection, active) {
+      return encodeFunctionData({
+        abi: registryAbi,
+        functionName: "setActive",
+        args: [assertNonZeroAddress(collection, "collection"), assertBoolean(active, "active")],
+      });
+    },
+    prepareForceDelist(collection) {
+      return encodeFunctionData({
+        abi: registryAbi,
+        functionName: "forceDelist",
+        args: [assertNonZeroAddress(collection, "collection")],
+      });
+    },
+    prepareSetRegistrar(registrar, authorized) {
+      return encodeFunctionData({
+        abi: registryAbi,
+        functionName: "setRegistrar",
+        args: [assertNonZeroAddress(registrar, "registrar"), assertBoolean(authorized, "authorized")],
+      });
+    },
     async register(collection, name, category, metadataURI, options) {
       client.prepareRegister(collection, name, category, metadataURI);
       return write(
@@ -361,6 +423,27 @@ export function createRegistry<
     },
     async syncArtist(collection, options) {
       return write("syncArtist", [assertNonZeroAddress(collection, "collection")], options);
+    },
+    async registerFor(collection, artist, name, category, metadataURI, options) {
+      client.prepareRegisterFor(collection, artist, name, category, metadataURI);
+      return write(
+        "registerFor",
+        [assertNonZeroAddress(collection, "collection"), assertNonZeroAddress(artist, "artist"), name, category, metadataURI],
+        options,
+      );
+    },
+    async setActive(collection, active, options) {
+      return write("setActive", [assertNonZeroAddress(collection, "collection"), assertBoolean(active, "active")], options);
+    },
+    async forceDelist(collection, options) {
+      return write("forceDelist", [assertNonZeroAddress(collection, "collection")], options);
+    },
+    async setRegistrar(registrar, authorized, options) {
+      return write(
+        "setRegistrar",
+        [assertNonZeroAddress(registrar, "registrar"), assertBoolean(authorized, "authorized")],
+        options,
+      );
     },
   };
   return client;
@@ -418,6 +501,23 @@ export interface AttestationClient {
   prepareAttest(authorization: ClaimAuthorization, signature: Hex): Hex;
   /** Submit a creator-signed claim (anyone may relay). */
   attest(authorization: ClaimAuthorization, signature: Hex, options?: WriteOptions): Promise<TxResult>;
+  /** Encode `reportClaim(id, reasonHash, evidenceURI)`; non-zero hashes + evidence URI validated. */
+  prepareReportClaim(id: Hex, reasonHash: Hex, evidenceURI: string): Hex;
+  /** Encode `revoke(collection, tokenId)` (claim creator only). */
+  prepareRevoke(collection: Address, tokenId: bigint | number): Hex;
+  /** Report a claim once per reporter (reason hash + evidence URI required on-chain). */
+  reportClaim(id: Hex, reasonHash: Hex, evidenceURI: string, options?: WriteOptions): Promise<TxResult>;
+  /** Revoke your own latest claim for a collection/token. */
+  revoke(collection: Address, tokenId: bigint | number, options?: WriteOptions): Promise<TxResult>;
+}
+
+function normalizeReport(id: Hex, reasonHash: Hex, evidenceURI: string) {
+  const claimId = assertBytes32(id, "id");
+  const reason = assertBytes32(reasonHash, "reasonHash");
+  const zeroHash = `0x${"0".repeat(64)}`;
+  if (claimId.toLowerCase() === zeroHash) throw new PlucoSdkError("Invalid id: must not be the zero hash");
+  if (reason.toLowerCase() === zeroHash) throw new PlucoSdkError("Invalid reasonHash: must not be the zero hash");
+  return [claimId, reason, validateEvidenceURI(evidenceURI)] as const;
 }
 
 function normalizeAuthorization(authorization: ClaimAuthorization) {
@@ -517,12 +617,46 @@ export function createAttestation<
         args: [normalizeAuthorization(authorization), assertClaimSignature(signature)],
       });
     },
+    prepareReportClaim(id, reasonHash, evidenceURI) {
+      return encodeFunctionData({
+        abi: creatorAttestationAbi,
+        functionName: "reportClaim",
+        args: [...normalizeReport(id, reasonHash, evidenceURI)],
+      });
+    },
+    prepareRevoke(collection, tokenId) {
+      return encodeFunctionData({
+        abi: creatorAttestationAbi,
+        functionName: "revoke",
+        args: [assertNonZeroAddress(collection, "collection"), assertUint(tokenId, "tokenId")],
+      });
+    },
     async attest(authorization, signature, options) {
       return sendWrite(
         clients,
         creatorAttestationAbi,
         "attest",
         [normalizeAuthorization({ ...authorization }), assertClaimSignature(signature)],
+        undefined,
+        options,
+      );
+    },
+    async reportClaim(id, reasonHash, evidenceURI, options) {
+      return sendWrite(
+        clients,
+        creatorAttestationAbi,
+        "reportClaim",
+        [...normalizeReport(id, reasonHash, evidenceURI)],
+        undefined,
+        options,
+      );
+    },
+    async revoke(collection, tokenId, options) {
+      return sendWrite(
+        clients,
+        creatorAttestationAbi,
+        "revoke",
+        [assertNonZeroAddress(collection, "collection"), assertUint(tokenId, "tokenId")],
         undefined,
         options,
       );

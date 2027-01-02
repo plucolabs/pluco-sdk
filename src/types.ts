@@ -201,6 +201,39 @@ export interface BuyResult extends TxResult {
   delisted?: DelistedEvent[];
 }
 
+/**
+ * `makeOffer` arguments. Omit `paymentToken` (or zero address) for an ETH
+ * offer: `amount` is escrowed as `msg.value`. With a whitelisted ERC-20
+ * `paymentToken`, the contract pulls exactly `amount` (approve first).
+ * `expiresAt` is a unix timestamp (uint64) and must be in the future —
+ * the contract reverts `InvalidExpiry` otherwise. Offering on a token you
+ * own reverts `NotOwnerOfToken`; the collection must be registry-active.
+ */
+export interface MakeOfferArgs {
+  collection: Address;
+  tokenId: bigint | number;
+  amount: bigint | number;
+  paymentToken?: Address;
+  expiresAt: bigint | number;
+}
+
+/** `OfferMade` event args. */
+export interface OfferMadeEvent {
+  offerId: bigint;
+  collection: Address;
+  tokenId: bigint;
+  bidder: Address;
+  amount: bigint;
+  expiresAt: bigint;
+  paymentToken: Address;
+}
+
+/** Result of `makeOffer`; `offerId`/`offerMade` parsed when a receipt was waited for. */
+export interface MakeOfferResult extends TxResult {
+  offerId?: bigint;
+  offerMade?: OfferMadeEvent;
+}
+
 /** Result of `acceptOffer`; parsed events present when a receipt was waited for. */
 export interface AcceptOfferResult extends TxResult {
   offerAccepted?: OfferAcceptedEvent;

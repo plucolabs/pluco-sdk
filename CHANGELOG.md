@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Full-comb completion of the wrapped write surface (ABI unchanged, still pluco-core 9a7c378; verified exact against all six core artifacts). Marketplace: `makeOffer` (ETH escrow as value / ERC-20 pulled exactly; future-`expiresAt` and positive-amount validated client-side, waited receipt parses `offerId`/`offerMade` from `OfferMade`, plus `offerMadeFromReceipt`), `cancelOffer`, `expireOffer`, credit withdrawals `withdraw` / `withdrawTo` (ETH and ERC-20), owner admin `pause` / `unpause` / `setFee` (cap 500) / `setPaymentToken` / `setRegistry` / `setTreasury`, and `isPaused()` — every marketplace-specific write is now wrapped with a `prepare*` encoder. Registry: `registerFor`, `setActive`, `forceDelist`, `setRegistrar` (+ encoders). Attestation: `reportClaim` (non-zero id/reason hash + evidence URI validated) and `revoke` (+ encoders). Remaining unwrapped writes are only the documented generic surfaces: per-creator collection calls, ERC-721 transfers/approvals, Ownable ownership transfer, and `renounceOwnership` (always reverts).
+- Tests: 98 unit (7 new offers/credits/admin cases) + anvil suite in CI; typecheck/lint/build/pack:check clean, `npm audit` 0.
+
 ## 0.4.0
 
 - Aligned to pluco-core 9a7c378. All six contract ABIs are now generated and exported (`storefrontAbi`, `marketplaceAbi`, `collectionAbi`, `factoryAbi`, `registryAbi`, `creatorAttestationAbi`, plus `pluco*` generated names); `scripts/generate-abi.mjs` takes the core `out/` directory (`PLUCO_CORE_OUT`, legacy `PLUCO_CORE_ARTIFACT` still works) and asserts the 9a7c378 surface so a stale core build cannot regenerate an old ABI. Marketplace `InvalidInterfaceResponse` / `RoyaltyQueryFailed` are gone; `PriceAboveMax` / `PaymentTokenMismatch` / `RenounceDisabled` are in.

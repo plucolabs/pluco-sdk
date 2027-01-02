@@ -15,10 +15,12 @@ import { PlucoSdkError } from "./errors.js";
 import {
   assertAddress,
   assertArgsObject,
+  assertBps,
   assertKnownFields,
   assertNonZeroAddress,
   assertPositiveUint,
   assertUint,
+  assertUint64,
   bindClients,
   eventsFromReceipt,
   readBpsCapped,
@@ -33,8 +35,11 @@ import type {
   DelistedEvent,
   GuardedBuyArgs,
   Listing,
+  MakeOfferArgs,
+  MakeOfferResult,
   Offer,
   OfferAcceptedEvent,
+  OfferMadeEvent,
   SoldEvent,
   TxResult,
   WriteOptions,
@@ -81,6 +86,8 @@ export interface MarketplaceClient {
   getOfferCount(): Promise<bigint>;
   /** True when an ERC-20 is whitelisted for new listings/offers. */
   isPaymentTokenAllowed(paymentToken: Address): Promise<boolean>;
+  /** True while the owner has paused listing/buying/offers (withdrawals stay open). */
+  isPaused(): Promise<boolean>;
   /** Paginated offer ids for a token (limit ≤100; filter inactive/expired). */
   getOffers(collection: Address, tokenId: bigint | number, offset: bigint | number, limit: bigint | number): Promise<bigint[]>;
   /** Encode calldata + value for the guarded buy (preferred). */
@@ -95,6 +102,28 @@ export interface MarketplaceClient {
   prepareCancel(listingId: bigint | number): Hex;
   /** Encode calldata for `acceptOffer`. */
   prepareAcceptOffer(offerId: bigint | number): Hex;
+  /** Encode calldata + value for `makeOffer` (value = amount for ETH, 0 for ERC-20). */
+  prepareMakeOffer(args: MakeOfferArgs): { data: Hex; value: bigint };
+  /** Encode calldata for `cancelOffer` (bidder-only; escrow becomes a credit). */
+  prepareCancelOffer(offerId: bigint | number): Hex;
+  /** Encode calldata for `expireOffer` (anyone, after expiry; escrow returns to bidder as a credit). */
+  prepareExpireOffer(offerId: bigint | number): Hex;
+  /** Encode `withdraw` (omit/zero `paymentToken` = ETH credits). */
+  prepareWithdraw(paymentToken?: Address): Hex;
+  /** Encode `withdrawTo` (omit/zero `paymentToken` = ETH credits). */
+  prepareWithdrawTo(recipient: Address, paymentToken?: Address): Hex;
+  /** Encode owner-only `pause`. */
+  preparePause(): Hex;
+  /** Encode owner-only `unpause`. */
+  prepareUnpause(): Hex;
+  /** Encode owner-only `setFee` (bps, cap 500). */
+  prepareSetFee(feeBps: bigint | number): Hex;
+  /** Encode owner-only `setPaymentToken` whitelist toggle. */
+  prepareSetPaymentToken(paymentToken: Address, allowed: boolean): Hex;
+  /** Encode owner-only `setRegistry`. */
+  prepareSetRegistry(registry: Address): Hex;
+  /** Encode owner-only `setTreasury`. */
+  prepareSetTreasury(treasury: Address): Hex;
   /**
    * Guarded buy (preferred): reverts on-chain if the live price exceeds
    * `maxPrice` or the payment token differs from `expectedPaymentToken`.
@@ -114,12 +143,40 @@ export interface MarketplaceClient {
    * active listing for the token (`Delisted` before `OfferAccepted`).
    */
   acceptOffer(offerId: bigint | number, options?: WriteOptions): Promise<AcceptOfferResult>;
+  /**
+   * Place a fully escrowed offer (ETH: `amount` sent as value; ERC-20:
+   * pulled exactly, approve the marketplace first). With a waited receipt,
+   * `offerId` and `offerMade` are parsed from the `OfferMade` log.
+   */
+  makeOffer(args: MakeOfferArgs, options?: WriteOptions): Promise<MakeOfferResult>;
+  /** Bidder-only cancel; escrow becomes a withdrawable credit. */
+  cancelOffer(offerId: bigint | number, options?: WriteOptions): Promise<TxResult>;
+  /** Anyone may expire an offer past `expiresAt`; escrow credits back to the bidder. */
+  expireOffer(offerId: bigint | number, options?: WriteOptions): Promise<TxResult>;
+  /** Withdraw your credits (omit/zero `paymentToken` = ETH). */
+  withdraw(paymentToken?: Address, options?: WriteOptions): Promise<TxResult>;
+  /** Withdraw your credits to `recipient` (omit/zero `paymentToken` = ETH). */
+  withdrawTo(recipient: Address, paymentToken?: Address, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: pause listing/buying/offers (withdrawals stay open). */
+  pause(options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: unpause. */
+  unpause(options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: set protocol fee bps (cap 500; deployment default 250 = 2.5%). */
+  setFee(feeBps: bigint | number, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: whitelist/de-whitelist an ERC-20 payment token. */
+  setPaymentToken(paymentToken: Address, allowed: boolean, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: point the marketplace at a registry contract. */
+  setRegistry(registry: Address, options?: WriteOptions): Promise<TxResult>;
+  /** Owner-only: set the fee treasury. */
+  setTreasury(treasury: Address, options?: WriteOptions): Promise<TxResult>;
   /** `Delisted` events from a receipt (any close reason; see {@link DelistedEvent}). */
   delistedFromReceipt(receipt: TransactionReceipt): DelistedEvent[];
   /** `Sold` event from a receipt, if present. */
   soldFromReceipt(receipt: TransactionReceipt): SoldEvent | undefined;
   /** `OfferAccepted` event from a receipt, if present. */
   offerAcceptedFromReceipt(receipt: TransactionReceipt): OfferAcceptedEvent | undefined;
+  /** `OfferMade` event from a receipt, if present. */
+  offerMadeFromReceipt(receipt: TransactionReceipt): OfferMadeEvent | undefined;
 }
 
 /** Arguments for `list` / `prepareList`. */
@@ -174,6 +231,33 @@ function normalizeList(args: ListArgs): {
   };
 }
 
+function normalizeMakeOffer(args: MakeOfferArgs): {
+  collection: Address;
+  tokenId: bigint;
+  amount: bigint;
+  paymentToken: Address;
+  expiresAt: bigint;
+} {
+  assertArgsObject(args, "makeOffer args");
+  assertKnownFields(args, ["collection", "tokenId", "amount", "paymentToken", "expiresAt"], "makeOffer args");
+  const expiresAt = assertUint64(args.expiresAt, "expiresAt");
+  if (expiresAt <= BigInt(Math.floor(Date.now() / 1000))) {
+    throw new PlucoSdkError("Invalid expiresAt: must be a future unix timestamp (the contract reverts InvalidExpiry)");
+  }
+  return {
+    collection: assertNonZeroAddress(args.collection, "collection"),
+    tokenId: assertUint(args.tokenId, "tokenId"),
+    amount: assertPositiveUint(args.amount, "amount"),
+    paymentToken: args.paymentToken === undefined ? zeroAddress : assertAddress(args.paymentToken, "paymentToken"),
+    expiresAt,
+  };
+}
+
+function assertBoolean(value: boolean, name: string): boolean {
+  if (typeof value !== "boolean") throw new PlucoSdkError(`Invalid ${name}: expected a boolean`);
+  return value;
+}
+
 /** `Delisted` events emitted by `marketplaceAddress` in a receipt (every close reason). */
 export function delistedFromReceipt(receipt: TransactionReceipt, marketplaceAddress: Address): DelistedEvent[] {
   return eventsFromReceipt<DelistedEvent>(marketplaceAbi, "Delisted", receipt, marketplaceAddress, "marketplace");
@@ -204,6 +288,22 @@ export function offerAcceptedFromReceipt(
     event && {
       ...event,
       seller: assertAddress(event.seller, "offer seller"),
+      paymentToken: assertAddress(event.paymentToken, "offer paymentToken"),
+    }
+  );
+}
+
+/** First `OfferMade` event emitted by `marketplaceAddress` in a receipt, if any. */
+export function offerMadeFromReceipt(
+  receipt: TransactionReceipt,
+  marketplaceAddress: Address,
+): OfferMadeEvent | undefined {
+  const [event] = eventsFromReceipt<OfferMadeEvent>(marketplaceAbi, "OfferMade", receipt, marketplaceAddress, "marketplace");
+  return (
+    event && {
+      ...event,
+      collection: assertAddress(event.collection, "offer collection"),
+      bidder: assertAddress(event.bidder, "offer bidder"),
       paymentToken: assertAddress(event.paymentToken, "offer paymentToken"),
     }
   );
@@ -314,6 +414,8 @@ export function createMarketplace<
       ]);
     },
 
+    isPaused: () => readContract<boolean>(clients, marketplaceAbi, "paused"),
+
     async getOffers(collection, tokenId, offset, limit) {
       const ids = await readContract<readonly bigint[]>(clients, marketplaceAbi, "getOffers", [
         assertNonZeroAddress(collection, "collection"),
@@ -382,6 +484,94 @@ export function createMarketplace<
       });
     },
 
+    prepareMakeOffer(args) {
+      const { collection, tokenId, amount, paymentToken, expiresAt } = normalizeMakeOffer(args);
+      return paymentToken === zeroAddress
+        ? {
+            data: encodeFunctionData({ abi: marketplaceAbi, functionName: "makeOffer", args: [collection, tokenId, expiresAt] }),
+            value: amount,
+          }
+        : {
+            data: encodeFunctionData({
+              abi: marketplaceAbi,
+              functionName: "makeOffer",
+              args: [collection, tokenId, amount, paymentToken, expiresAt],
+            }),
+            value: 0n,
+          };
+    },
+
+    prepareCancelOffer(offerId) {
+      return encodeFunctionData({
+        abi: marketplaceAbi,
+        functionName: "cancelOffer",
+        args: [assertPositiveUint(offerId, "offerId")],
+      });
+    },
+
+    prepareExpireOffer(offerId) {
+      return encodeFunctionData({
+        abi: marketplaceAbi,
+        functionName: "expireOffer",
+        args: [assertPositiveUint(offerId, "offerId")],
+      });
+    },
+
+    prepareWithdraw(paymentToken) {
+      const token = paymentToken === undefined ? zeroAddress : assertAddress(paymentToken, "paymentToken");
+      return token === zeroAddress
+        ? encodeFunctionData({ abi: marketplaceAbi, functionName: "withdraw", args: [] })
+        : encodeFunctionData({ abi: marketplaceAbi, functionName: "withdraw", args: [token] });
+    },
+
+    prepareWithdrawTo(recipient, paymentToken) {
+      const to = assertNonZeroAddress(recipient, "recipient");
+      const token = paymentToken === undefined ? zeroAddress : assertAddress(paymentToken, "paymentToken");
+      return token === zeroAddress
+        ? encodeFunctionData({ abi: marketplaceAbi, functionName: "withdrawTo", args: [to] })
+        : encodeFunctionData({ abi: marketplaceAbi, functionName: "withdrawTo", args: [token, to] });
+    },
+
+    preparePause() {
+      return encodeFunctionData({ abi: marketplaceAbi, functionName: "pause", args: [] });
+    },
+
+    prepareUnpause() {
+      return encodeFunctionData({ abi: marketplaceAbi, functionName: "unpause", args: [] });
+    },
+
+    prepareSetFee(feeBps) {
+      return encodeFunctionData({
+        abi: marketplaceAbi,
+        functionName: "setFee",
+        args: [assertBps(feeBps, "feeBps", MARKETPLACE_MAX_FEE_BPS)],
+      });
+    },
+
+    prepareSetPaymentToken(paymentToken, allowed) {
+      return encodeFunctionData({
+        abi: marketplaceAbi,
+        functionName: "setPaymentToken",
+        args: [assertNonZeroAddress(paymentToken, "paymentToken"), assertBoolean(allowed, "allowed")],
+      });
+    },
+
+    prepareSetRegistry(registry) {
+      return encodeFunctionData({
+        abi: marketplaceAbi,
+        functionName: "setRegistry",
+        args: [assertNonZeroAddress(registry, "registry")],
+      });
+    },
+
+    prepareSetTreasury(treasury) {
+      return encodeFunctionData({
+        abi: marketplaceAbi,
+        functionName: "setTreasury",
+        args: [assertNonZeroAddress(treasury, "treasury")],
+      });
+    },
+
     async buy(args, options) {
       const captured: GuardedBuyArgs = { ...args };
       const { listingId, maxPrice, expectedPaymentToken, value } = normalizeGuardedBuy(captured);
@@ -444,9 +634,92 @@ export function createMarketplace<
       };
     },
 
+    async makeOffer(args, options) {
+      const { collection, tokenId, amount, paymentToken, expiresAt } = normalizeMakeOffer({ ...args });
+      const result =
+        paymentToken === zeroAddress
+          ? await sendWrite(clients, marketplaceAbi, "makeOffer", [collection, tokenId, expiresAt], amount, options)
+          : await sendWrite(
+              clients,
+              marketplaceAbi,
+              "makeOffer",
+              [collection, tokenId, amount, paymentToken, expiresAt],
+              undefined,
+              options,
+            );
+      if (!result.receipt) return result;
+      const offerMade = offerMadeFromReceipt(result.receipt, clients.address);
+      return { ...result, ...(offerMade ? { offerId: offerMade.offerId, offerMade } : {}) };
+    },
+
+    async cancelOffer(offerId, options) {
+      return sendWrite(clients, marketplaceAbi, "cancelOffer", [assertPositiveUint(offerId, "offerId")], undefined, options);
+    },
+
+    async expireOffer(offerId, options) {
+      return sendWrite(clients, marketplaceAbi, "expireOffer", [assertPositiveUint(offerId, "offerId")], undefined, options);
+    },
+
+    async withdraw(paymentToken, options) {
+      const token = paymentToken === undefined ? zeroAddress : assertAddress(paymentToken, "paymentToken");
+      return sendWrite(clients, marketplaceAbi, "withdraw", token === zeroAddress ? [] : [token], undefined, options);
+    },
+
+    async withdrawTo(recipient, paymentToken, options) {
+      const to = assertNonZeroAddress(recipient, "recipient");
+      const token = paymentToken === undefined ? zeroAddress : assertAddress(paymentToken, "paymentToken");
+      return sendWrite(
+        clients,
+        marketplaceAbi,
+        "withdrawTo",
+        token === zeroAddress ? [to] : [token, to],
+        undefined,
+        options,
+      );
+    },
+
+    async pause(options) {
+      return sendWrite(clients, marketplaceAbi, "pause", [], undefined, options);
+    },
+
+    async unpause(options) {
+      return sendWrite(clients, marketplaceAbi, "unpause", [], undefined, options);
+    },
+
+    async setFee(feeBps, options) {
+      return sendWrite(
+        clients,
+        marketplaceAbi,
+        "setFee",
+        [assertBps(feeBps, "feeBps", MARKETPLACE_MAX_FEE_BPS)],
+        undefined,
+        options,
+      );
+    },
+
+    async setPaymentToken(paymentToken, allowed, options) {
+      return sendWrite(
+        clients,
+        marketplaceAbi,
+        "setPaymentToken",
+        [assertNonZeroAddress(paymentToken, "paymentToken"), assertBoolean(allowed, "allowed")],
+        undefined,
+        options,
+      );
+    },
+
+    async setRegistry(registry, options) {
+      return sendWrite(clients, marketplaceAbi, "setRegistry", [assertNonZeroAddress(registry, "registry")], undefined, options);
+    },
+
+    async setTreasury(treasury, options) {
+      return sendWrite(clients, marketplaceAbi, "setTreasury", [assertNonZeroAddress(treasury, "treasury")], undefined, options);
+    },
+
     delistedFromReceipt: (receipt) => delistedFromReceipt(receipt, clients.address),
     soldFromReceipt: (receipt) => soldFromReceipt(receipt, clients.address),
     offerAcceptedFromReceipt: (receipt) => offerAcceptedFromReceipt(receipt, clients.address),
+    offerMadeFromReceipt: (receipt) => offerMadeFromReceipt(receipt, clients.address),
   };
 
   return client;
