@@ -121,9 +121,11 @@ describe("marketplace offers + credits + admin (0.4.1)", () => {
     expect(result.offerId).toBe(9n);
     expect(result.offerMade).toMatchObject({ amount: 100n, bidder: account.address });
     expect(offerMadeFromReceipt(receipt, MARKET)?.offerId).toBe(9n);
+    await client.makeOffer({ collection: COLLECTION, tokenId: 2n, amount: 50n, paymentToken: TOKEN, expiresAt: FUTURE });
+    expect(writes[1]).toMatchObject({ functionName: "makeOffer", args: [COLLECTION, 2n, 50n, TOKEN, FUTURE] });
     await client.cancelOffer(9n);
     await client.expireOffer(9n);
-    expect(writes.map((w) => w.functionName)).toEqual(["makeOffer", "cancelOffer", "expireOffer"]);
+    expect(writes.map((w) => w.functionName)).toEqual(["makeOffer", "makeOffer", "cancelOffer", "expireOffer"]);
     expect(() => client.prepareCancelOffer(0n)).toThrow(PlucoSdkError);
   });
 
@@ -191,5 +193,39 @@ describe("registry + attestation admin (0.4.1)", () => {
     expect(() => client.prepareReportClaim(id, zeroHash, "https://example.com")).toThrow(PlucoSdkError);
     expect(() => client.prepareReportClaim(id, reason, "ftp://example.com")).toThrow(PlucoSdkError);
     expect(() => client.prepareRevoke(ZERO, 1n)).toThrow(PlucoSdkError);
+  });
+});
+
+describe("encoders for every new write (coverage gate: functions 100%)", () => {
+  it("marketplace prepare* all encode", () => {
+    const { client } = fake(createMarketplace);
+    const datas = [
+      client.prepareCancelOffer(1n),
+      client.prepareExpireOffer(1n),
+      client.prepareWithdraw(),
+      client.prepareWithdraw(TOKEN),
+      client.prepareWithdrawTo(COLLECTION),
+      client.prepareWithdrawTo(COLLECTION, TOKEN),
+      client.preparePause(),
+      client.prepareUnpause(),
+      client.prepareSetFee(250),
+      client.prepareSetPaymentToken(TOKEN, false),
+      client.prepareSetRegistry(COLLECTION),
+      client.prepareSetTreasury(COLLECTION),
+    ];
+    for (const data of datas) expect(data).toMatch(/^0x[0-9a-f]+$/);
+    expect(client.offerMadeFromReceipt({ logs: [] } as unknown as TransactionReceipt)).toBeUndefined();
+  });
+
+  it("registry + attestation prepare* all encode", () => {
+    const registry = fake(createRegistry).client;
+    expect(registry.prepareRegisterFor(COLLECTION, account.address, "Sovereigns", "pixel", "")).toMatch(/^0x/);
+    expect(registry.prepareSetActive(COLLECTION, true)).toMatch(/^0x/);
+    expect(registry.prepareForceDelist(COLLECTION)).toMatch(/^0x/);
+    expect(registry.prepareSetRegistrar(account.address, false)).toMatch(/^0x/);
+    const attestation = fake(createAttestation).client;
+    const id = `0x${"ab".repeat(32)}` as Hex;
+    expect(attestation.prepareReportClaim(id, id, "ipfs://evidence")).toMatch(/^0x/);
+    expect(attestation.prepareRevoke(COLLECTION, 2n)).toMatch(/^0x/);
   });
 });
